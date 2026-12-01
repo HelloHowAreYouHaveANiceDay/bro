@@ -10,7 +10,7 @@ import { authCapture } from './lib/auth.ts';
 import { scaffoldWorkflow } from './lib/scaffold.ts';
 import { runWorkflow } from './lib/runner.ts';
 import { awaitInteractiveLogin, DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS } from './lib/authGuard.ts';
-import { readSessions, setSession, removeSession, getSession, probeCDP } from './lib/sessions.ts';
+import { readSessions, setSession, removeSession, getSession, sessionEndpoint, probeCDPHost, CDP_HOSTS } from './lib/sessions.ts';
 import { startDetached, liveSession } from './lib/detach.ts';
 import { hostSession } from './lib/sessionHost.ts';
 import { pidAlive } from './lib/page.ts';
@@ -268,13 +268,24 @@ async function main(): Promise<number> {
         // may now belong to another site's session, which must not be closed.
         // A row is ours only while its host pid runs AND its port answers; otherwise it is stale (the
         // port may be another site's browser, the pid may be reused) and we just drop the row.
-        const ours = pidAlive(live.pid) && !!(await probeCDP(live.port));
-        if (ours) {
-          try {
-            const b = await chromium.connectOverCDP(`http://127.0.0.1:${live.port}`);
-            await b.close();
-          } catch {
-            /* fall through to pid kill */
+        const ep = pidAlive(live.pid) ? await sessionEndpoint(live) : null;
+        const ours = !!ep;
+        if (ep) {
+          // A legacy row (no recorded host) on a port where BOTH loopback families answer is two
+          // browsers sharing a port number: we cannot tell which is ours, so skip the CDP close and
+          // let the host pid's SIGTERM handler close its own context.
+          let ambiguous = false;
+          if (!live.host) {
+            const answering = await Promise.all(CDP_HOSTS.map((h) => probeCDPHost(live.port, h, 800)));
+            ambiguous = answering.filter(Boolean).length > 1;
+          }
+          if (!ambiguous) {
+            try {
+              const b = await chromium.connectOverCDP(ep.http);
+              await b.close();
+            } catch {
+              /* fall through to pid kill */
+            }
           }
           try {
             process.kill(live.pid);
@@ -330,9 +341,11 @@ async function main(): Promise<number> {
         // LIVE = host pid running AND the port answers CDP. A dead pid on a live port means another
         // site's browser now owns that port: the row is stale, not this site's session.
         const hostAlive = pidAlive(sctx.pid);
-        const alive = hostAlive && !!(await probeCDP(sctx.port));
-        rows.push({ site: id, port: sctx.port, pid: sctx.pid, startedAt: sctx.startedAt, alive, hostAlive });
-        if (!args.json) process.stderr.write(`${id}  port ${sctx.port}  ${alive ? 'LIVE' : hostAlive ? 'dead (port closed)' : 'stale (host gone)'}\n`);
+        const ep = hostAlive ? await sessionEndpoint(sctx) : null;
+        const alive = !!ep;
+        const host = ep?.host ?? sctx.host ?? null;
+        rows.push({ site: id, port: sctx.port, host, pid: sctx.pid, startedAt: sctx.startedAt, alive, hostAlive });
+        if (!args.json) process.stderr.write(`${id}  port ${sctx.port}${host ? ` (${host})` : ''}  ${alive ? 'LIVE' : hostAlive ? 'dead (port closed)' : 'stale (host gone)'}\n`);
       }
       emit(args, true, { sessions: rows });
       return 0;

@@ -295,13 +295,14 @@ export async function dispatch(method: string, params: Record<string, unknown>):
     case 'site.list':
       return siteList();
     case 'session.list': {
-      const { readSessions, probeCDP } = await import('./lib/sessions.ts');
+      const { readSessions, sessionEndpoint } = await import('./lib/sessions.ts');
       const { pidAlive } = await import('./lib/page.ts');
       const all = readSessions();
       const rows: Array<Record<string, unknown>> = [];
       for (const [id, s] of Object.entries(all)) {
         const hostAlive = pidAlive(s.pid);
-        rows.push({ site: id, port: s.port, pid: s.pid, startedAt: s.startedAt, alive: hostAlive && !!(await probeCDP(s.port)), hostAlive });
+        const ep = hostAlive ? await sessionEndpoint(s) : null;
+        rows.push({ site: id, port: s.port, host: ep?.host ?? s.host ?? null, pid: s.pid, startedAt: s.startedAt, alive: !!ep, hostAlive });
       }
       return { sessions: rows };
     }

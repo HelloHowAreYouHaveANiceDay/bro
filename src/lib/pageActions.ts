@@ -48,7 +48,7 @@ export async function openUrl(url: string, siteId = 'scratch'): Promise<Record<s
     started = true;
     if (!live) throw new BroError('internal', 'scratch session did not come up');
   }
-  const tab = await openTab(live.port, url);
+  const tab = await openTab(live.port, url, live.host);
   return { site: siteId, port: live.port, tab: tab.id, url, startedSession: started };
 }
 
@@ -57,11 +57,11 @@ export async function pageAction(siteId: string, action: string, arg: string | u
   if (!(PAGE_ACTIONS as readonly string[]).includes(action)) throw new BroError('bad-args', `unknown page action "${action}"`, { hint: PAGE_USAGE });
   const site = loadSite(siteId);
   const live = await resolveLive(siteId);
-  const tabs = await listTabs(live.port);
+  const tabs = await listTabs(live.port, live.host);
   if (action === 'tabs') return { site: siteId, port: live.port, tabs: tabs.map((t) => ({ id: t.id, url: t.url, title: t.title })) };
   const tab = pickTab(tabs, opts.tab, [site.homeUrl, site.loginUrl]);
   if (action === 'close') {
-    await closeTab(live.port, tab.id);
+    await closeTab(live.port, tab.id, live.host);
     return { site: siteId, tab: tab.id, status: 'closed' };
   }
   const need = (what: string) => {

@@ -1,7 +1,7 @@
 import type { SiteConfig } from './types.ts';
 import { startPersistentSession, runLiveSession, guardSessionHost, pickLoginPage } from './session.ts';
 import { awaitInteractiveLogin, DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS } from './authGuard.ts';
-import { setSession, removeSession } from './sessions.ts';
+import { setSession, removeSession, resolveCDP } from './sessions.ts';
 import { loadSite } from './registry.ts';
 import { loadConfig } from './config.ts';
 
@@ -19,9 +19,12 @@ export async function hostSession(site: SiteConfig, channel: string, emitLive: (
   const { context, port } = await startPersistentSession(site, { channel });
   // Reuse a restored tab already on the site instead of opening a duplicate of it.
   const page = pickLoginPage(context.pages(), site) ?? (await context.newPage());
+  // Record which loopback family the browser bound (pickPort left both free, so whichever answers is ours).
+  const endpoint = await resolveCDP(port);
   await runLiveSession({
     site,
     port,
+    host: endpoint?.host,
     pid: process.pid,
     startedAt: new Date().toISOString(),
     detectionTimeoutMs: DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS,

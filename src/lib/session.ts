@@ -7,7 +7,7 @@ import { authPath, authMetaPath, profileDir } from './paths.ts';
 // See context.ts: load via createRequire (runtime-dir-pinned in the SEA), not a static import.
 const { chromium } = loadPlaywright();
 import { authExpired } from './errors.ts';
-import { getSession, probeCDP, pickPort } from './sessions.ts';
+import { getSession, sessionEndpoint, pickPort } from './sessions.ts';
 import type { LiveSession } from './sessions.ts';
 import { DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS } from './authGuard.ts';
 import { openDownloadWatcher, type DownloadWatcher } from './downloadWatcher.ts';
@@ -56,12 +56,13 @@ export async function openSession(
   // 1. Live session (from `bro session start`): attach over CDP and REUSE the logged-in context.
   //    Never close the externally-owned browser -- the session stays alive for the next run.
   const live = getSession(site.id);
-  if (live && (await probeCDP(live.port))) {
+  const endpoint = live ? await sessionEndpoint(live) : null;
+  if (live && endpoint) {
     // Open the download watcher BEFORE Playwright attaches (see downloadWatcher.ts): another CDP
     // client detaching resets the browser-wide download behavior, and then only the watcher knows
     // where the file actually landed. Best effort -- a run without it behaves as before.
-    const downloads = await openDownloadWatcher(live.port).catch(() => undefined);
-    const rawBrowser = await chromium.connectOverCDP(`http://127.0.0.1:${live.port}`);
+    const downloads = await openDownloadWatcher(live.port, { host: endpoint.host }).catch(() => undefined);
+    const rawBrowser = await chromium.connectOverCDP(endpoint.http);
     const context = rawBrowser.contexts()[0] ?? (await rawBrowser.newContext());
     return {
       browser: protectLiveBrowser(rawBrowser),
@@ -223,6 +224,8 @@ export function guardSessionHost(
 export interface RunLiveSessionOptions {
   site: Pick<SiteConfig, 'id' | 'name'>;
   port: number;
+  /** loopback address the browser's CDP server bound (recorded so attach never hits another browser) */
+  host?: string;
   pid: number;
   startedAt: string;
   detectionTimeoutMs?: number;
@@ -242,6 +245,7 @@ export async function runLiveSession(opts: RunLiveSessionOptions): Promise<void>
   opts.setSession({
     site: opts.site.id,
     port: opts.port,
+    ...(opts.host ? { host: opts.host } : {}),
     pid: opts.pid,
     startedAt: opts.startedAt,
   });
