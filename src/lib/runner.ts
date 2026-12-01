@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { DownloadedFile, Row } from './types.ts';
 import { loadConfig } from './config.ts';
 import { loadSite, loadWorkflow } from './registry.ts';
-import { openSession, persistState } from './session.ts';
+import { openSession, persistState, pickLoginPage } from './session.ts';
 import { authGuard, awaitInteractiveLogin } from './authGuard.ts';
 import { buildContext } from './context.ts';
 import { createSink, type Sink } from './sink.ts';
@@ -74,7 +74,9 @@ export async function runWorkflow(opts: RunOptions): Promise<RunManifest> {
     return s;
   };
   const session = await openSession(site, { channel: cfg.browserChannel, headed: opts.headed });
-  const page = session.context.pages()[0] ?? (await session.context.newPage());
+  // A live session can have a non-site tab first (e.g. Chrome's chrome://signin intercept bubble):
+  // drive the tab already on the site's domain, else the first, else a new one.
+  const page = pickLoginPage(session.context.pages(), site) ?? (await session.context.newPage());
   const consoleErrors: string[] = [];
   page.on('console', (m) => {
     if (m.type() === 'error') consoleErrors.push(m.text());

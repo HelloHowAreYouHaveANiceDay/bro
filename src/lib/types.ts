@@ -100,6 +100,8 @@ export interface HumanApi {
   type(text: string, opts?: { typos?: boolean }): Promise<void>;
   /** wheel-scroll until the target is in view */
   scroll(target: string | Locator): Promise<void>;
+  /** one named key (Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp) with a human-length press */
+  press(key: string): Promise<void>;
   /** move the pointer to a point, or to a random spot inside the target */
   move(target: string | Locator | { x: number; y: number }): Promise<void>;
 }

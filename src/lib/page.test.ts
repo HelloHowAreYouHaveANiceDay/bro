@@ -61,6 +61,18 @@ describe('resolveLive', () => {
     await expect(resolveLive('x', { get: () => sess, alive: () => true, probe: async () => null })).rejects.toMatchObject({ kind: 'no-session' });
     await expect(resolveLive('x', { get: () => undefined })).rejects.toMatchObject({ kind: 'no-session' });
   });
+
+  it('resolves a legacy row whose browser bound only [::1] and reports that host', async () => {
+    const live = await resolveLive('x', { get: () => sess, alive: () => true, probe: async (_p, h) => (h === '::1' ? 'ws://v6' : null) });
+    expect(live.host).toBe('::1');
+  });
+
+  it('honours a recorded host and ignores another browser on the other family', async () => {
+    const v6 = { ...sess, host: '::1' };
+    await expect(
+      resolveLive('x', { get: () => v6, alive: () => true, probe: async (_p, h) => (h === '127.0.0.1' ? 'ws://other' : null) }),
+    ).rejects.toMatchObject({ kind: 'no-session' });
+  });
 });
 
 describe('pidAlive', () => {

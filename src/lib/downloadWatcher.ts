@@ -14,6 +14,8 @@
  * the file wherever it actually landed. The behavior we set ('default') is immediately overridden by
  * Playwright's attach; we only want the events.
  */
+import { cdpBase } from './sessions.ts';
+
 export interface DownloadLike {
   url(): string;
   suggestedFilename(): string;
@@ -49,11 +51,13 @@ export async function openDownloadWatcher(
     fetchJson?: (url: string) => Promise<{ webSocketDebuggerUrl?: string }>;
     makeWs?: (url: string) => WsLike;
     timeoutMs?: number;
+    /** loopback host the browser's CDP server bound ('127.0.0.1' default, or '::1') */
+    host?: string;
   } = {},
 ): Promise<DownloadWatcher> {
   const fetchJson = deps.fetchJson ?? (async (u: string) => (await fetch(u)).json() as Promise<{ webSocketDebuggerUrl?: string }>);
   const makeWs = deps.makeWs ?? ((u: string) => new WebSocket(u) as unknown as WsLike);
-  const version = await fetchJson(`http://127.0.0.1:${port}/json/version`);
+  const version = await fetchJson(`${cdpBase(port, deps.host)}/json/version`);
   if (!version.webSocketDebuggerUrl) throw new Error(`no browser websocket on port ${port}`);
   const ws = makeWs(version.webSocketDebuggerUrl);
   await new Promise<void>((resolve, reject) => {

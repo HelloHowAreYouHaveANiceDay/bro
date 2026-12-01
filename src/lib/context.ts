@@ -161,6 +161,9 @@ export function buildContext(args: {
       async scroll(t) {
         await (await requireHuman()).scroll(targetOf(t));
       },
+      async press(key) {
+        await (await requireHuman()).press(key);
+      },
       async move(t) {
         const h = await requireHuman();
         if (typeof t === 'object' && 'x' in t && 'y' in t) return h.move({ x: t.x, y: t.y });

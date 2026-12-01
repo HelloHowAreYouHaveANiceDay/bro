@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BroError } from './errors.ts';
-import { getSession, probeCDP, type LiveSession } from './sessions.ts';
+import { getSession, resolveCDP, type CDPEndpoint, type LiveSession } from './sessions.ts';
 import { Human, type Box, type HumanOpts, type HumanTarget } from './human.ts';
 
 /**
@@ -39,24 +39,33 @@ export function pidAlive(pid: number): boolean {
  */
 export async function resolveLive(
   site: string,
-  deps: { get?: (s: string) => LiveSession | undefined; alive?: (pid: number) => boolean; probe?: (port: number) => Promise<string | null> } = {},
-): Promise<LiveSession> {
+  deps: {
+    get?: (s: string) => LiveSession | undefined;
+    alive?: (pid: number) => boolean;
+    probe?: (port: number, host: string) => Promise<string | null>;
+  } = {},
+): Promise<LiveSession & { host: string }> {
   const get = deps.get ?? getSession;
   const alive = deps.alive ?? pidAlive;
-  const probe = deps.probe ?? ((p: number) => probeCDP(p));
   const live = get(site);
-  if (!live || !alive(live.pid) || !(await probe(live.port))) {
+  // The row's recorded host (or, for legacy rows, whichever loopback family answers) -- the returned
+  // session always carries the host its browser is reachable on.
+  const ep: CDPEndpoint | null =
+    live && alive(live.pid)
+      ? await resolveCDP(live.port, { host: live.host, probe: deps.probe ? (p, h) => deps.probe!(p, h) : undefined })
+      : null;
+  if (!live || !ep) {
     throw new BroError('no-session', `no LIVE session for "${site}"`, {
       hint: `bro session start ${site} --detach`,
       retriable: true,
     });
   }
-  return live;
+  return { ...live, host: ep.host };
 }
 
-function httpJson(port: number, path: string, method = 'GET', timeoutMs = 5000): Promise<unknown> {
+function httpJson(port: number, path: string, method = 'GET', timeoutMs = 5000, host = '127.0.0.1'): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path, method, timeout: timeoutMs }, (res) => {
+    const req = http.request({ host, port, path, method, timeout: timeoutMs }, (res) => {
       let body = '';
       res.on('data', (c) => (body += c));
       res.on('end', () => {
@@ -75,8 +84,8 @@ function httpJson(port: number, path: string, method = 'GET', timeoutMs = 5000):
   });
 }
 
-export async function listTabs(port: number): Promise<TabInfo[]> {
-  const rows = (await httpJson(port, '/json/list')) as TabInfo[];
+export async function listTabs(port: number, host?: string): Promise<TabInfo[]> {
+  const rows = (await httpJson(port, '/json/list', 'GET', 5000, host)) as TabInfo[];
   return (rows || []).filter((t) => t.type === 'page');
 }
 
@@ -509,9 +518,9 @@ export async function captureResponses(
 }
 
 /** Open a new tab on `url` in the browser on `port` (CDP /json/new). */
-export async function openTab(port: number, url: string): Promise<TabInfo> {
+export async function openTab(port: number, url: string, host?: string): Promise<TabInfo> {
   // /json/new drops a #fragment; navigate the new tab to the full URL afterwards when there is one.
-  const tab = (await httpJson(port, `/json/new?${encodeURI(url.split('#')[0] || 'about:blank')}`, 'PUT')) as TabInfo;
+  const tab = (await httpJson(port, `/json/new?${encodeURI(url.split('#')[0] || 'about:blank')}`, 'PUT', 5000, host)) as TabInfo;
   if (url.includes('#')) {
     const cdp = await PageCDP.connect(tab);
     try {
@@ -523,6 +532,6 @@ export async function openTab(port: number, url: string): Promise<TabInfo> {
   return tab;
 }
 
-export async function closeTab(port: number, id: string): Promise<void> {
-  await httpJson(port, `/json/close/${encodeURIComponent(id)}`);
+export async function closeTab(port: number, id: string, host?: string): Promise<void> {
+  await httpJson(port, `/json/close/${encodeURIComponent(id)}`, 'GET', 5000, host);
 }

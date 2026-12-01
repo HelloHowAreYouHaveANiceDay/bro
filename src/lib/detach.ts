@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { isSea } from 'node:sea';
 import { BroError } from './errors.ts';
 import { dataRoot } from './paths.ts';
-import { getSession, probeCDP, type LiveSession } from './sessions.ts';
+import { getSession, sessionEndpoint, type LiveSession } from './sessions.ts';
 import { pidAlive } from './page.ts';
 
 /**
@@ -145,7 +145,8 @@ export function sessionLogPath(site: string): string {
 export async function liveSession(site: string): Promise<LiveSession | null> {
   const live = getSession(site);
   if (!live || !pidAlive(live.pid)) return null;
-  return (await probeCDP(live.port)) ? live : null;
+  const ep = await sessionEndpoint(live);
+  return ep ? { ...live, host: ep.host } : null;
 }
 
 export async function startDetached(

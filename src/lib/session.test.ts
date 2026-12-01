@@ -55,6 +55,11 @@ vi.mock('./sessions.ts', () => ({
   getSession: (siteId: string) => mockState.getSession(siteId),
   pickPort: vi.fn(),
   probeCDP: (port: number) => mockState.probeCDP(port),
+  sessionEndpoint: async (live: { port: number; host?: string }) => {
+    const wsUrl = await mockState.probeCDP(live.port);
+    const host = live.host ?? '127.0.0.1';
+    return wsUrl ? { host, wsUrl, http: `http://${host}:${live.port}` } : null;
+  },
 }));
 
 vi.mock('./paths.ts', () => ({
