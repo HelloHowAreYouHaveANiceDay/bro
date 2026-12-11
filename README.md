@@ -39,6 +39,7 @@ npx tsx src/cli.ts workflow run cloudflare-stg invoices --month 2026-06
 | `session list` | list live sessions | no |
 | `page open <url>` | open a URL in the scratch browser | no |
 | `page exec <site> <action>` | drive a live session tab (human-like input by default; `--yolo` for fast, `--raw` deprecated alias; `goto` reports `via: click\|navigate`) | no |
+| `search <query> [--engine e] [-n N]` | web search in its own scratch tab: ddg -> bing -> google -> brave fallback, host-wide pacing, a bot check stops that engine (see `src/lib/search/README.md`) | no |
 | `record <site> <wf>` | optional: demo a task to seed a workflow | yes |
 | `new <site> <wf> --kind <k>` | scaffold a typed workflow skeleton | no |
 | `workflow run <site> <wf> --dry-run` | dry-run (no files shipped) + failure artifacts | no |

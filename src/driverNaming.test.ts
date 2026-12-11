@@ -21,7 +21,7 @@ afterEach(() => {
 describe('driver verb naming', () => {
   it('publishes the canonical ordered names', () => {
     const verbs = (describeDoc().verbs as Array<{ name: string; is_alias?: boolean }>).filter((v) => v.is_alias !== true).map((v) => v.name);
-    expect(verbs).toEqual(['doctor', 'version', 'site list', 'session list', 'session launch', 'session quit', 'page open', 'page exec', 'workflow run', 'workflow run-all', 'auth login']);
+    expect(verbs).toEqual(['doctor', 'version', 'site list', 'session list', 'session launch', 'session quit', 'page open', 'page exec', 'workflow run', 'workflow run-all', 'search', 'auth login']);
     for (const name of verbs) for (const word of name.split(' ')) expect(word).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
   });
 
@@ -38,7 +38,7 @@ describe('driver verb naming', () => {
     expect(Object.fromEntries(verbs.map((verb) => [verb.name, verb.effect]))).toEqual({
       doctor: 'read', version: 'read', 'site list': 'read', 'session list': 'read', 'session launch': 'mutate',
       'session quit': 'mutate', 'page open': 'mutate', 'page exec': 'mutate', 'workflow run': 'mutate',
-      'workflow run-all': 'mutate', 'auth login': 'mutate',
+      'workflow run-all': 'mutate', search: 'read', 'auth login': 'mutate',
     });
   });
 

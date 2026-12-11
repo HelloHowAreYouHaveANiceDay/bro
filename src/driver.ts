@@ -31,6 +31,7 @@ const KIND_CODE: Record<string, number> = {
   connection: -32003, 'sink-unavailable': -32003,
   timeout: -32004,
   runtime: -32603, internal: -32603, 'no-downloads': -32603, 'bot-blocked': -32603,
+  'no-results': -32001, 'search-failed': -32603,
   auth_required: -32010, 'auth-expired': -32010,
   scope_required: -32011,
 };
@@ -81,7 +82,7 @@ function describeDocBase(): Record<string, unknown> {
     magic: [],
     extensions: [],
     requires: ['network:*'],
-    env_optional: ['BRO_SINK', 'BRO_LOCAL_ROOT', 'ASSIST_RAW_DRIVE_FOLDER', 'BRO_SITES_DIR', 'BRO_HOME'],
+    env_optional: ['BRO_SINK', 'BRO_LOCAL_ROOT', 'ASSIST_RAW_DRIVE_FOLDER', 'BRO_SITES_DIR', 'BRO_HOME', 'BRO_STATE_DIR'],
     protocol_version: '2.0',
     verbs: [
       { name: 'doctor', description: 'health check (node, playwright, sites)', args: [], output: 'json', effect: 'read' },
@@ -171,6 +172,20 @@ function describeDocBase(): Record<string, unknown> {
         output: 'json',
         effect: 'mutate',
         supports_dry_run: true,
+      },
+      {
+        name: 'search',
+        description: 'web search through real engines in its own scratch-browser tab: ddg -> bing -> google -> brave fallback, host-wide pacing, a bot check stops that engine (never solved). Returns {engine, query, results:[{rank,title,url,snippet}], skipped:[{engine,reason}], timing}',
+        args: [
+          { name: 'query', type: 'string', required: true, positional: true, help: 'the search query (quote multi-word queries)' },
+          { name: 'engine', type: 'string', help: 'ddg|bing|google|brave, or a comma list to set the order (default: all four, in that order)' },
+          { name: 'n', type: 'int', help: 'max results (default 10, max 50)' },
+          { name: 'max-wait', type: 'int', help: 'ms to wait for an engine pacing slot before skipping it (default 30000)' },
+          { name: 'resolve', type: 'bool', help: 'Google: resolve up to 5 opaque /goto links to real URLs in-page (paced redirect-manual fetches; off by default)' },
+        ],
+        output: 'json',
+        effect: 'read',
+        notes: 'reads public search engines only; errors carry {kind: bot-blocked|no-results|search-failed, reason, retry_after (s), screenshot, attempts}. State: $BRO_STATE_DIR',
       },
       {
         name: 'auth login',
@@ -387,6 +402,18 @@ export async function dispatch(method: string, params: Record<string, unknown>):
       const { startDetachedLogin } = await import('./lib/detach.ts');
       return startDetachedLogin(site);
     }
+    case 'search': {
+      const { search, parseEngines } = await import('./lib/search/search.ts');
+      const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v));
+      const resolve = params.resolve;
+      return search(String(params.query ?? ''), {
+        engines: parseEngines(params.engine === undefined ? undefined : String(params.engine)),
+        n: num(params.n),
+        maxWaitMs: num(params['max-wait'] ?? params.max_wait ?? params.maxWait),
+        resolve: resolve === true || resolve === 'true',
+        saveHtmlDir: process.env.BRO_SEARCH_SAVE_HTML || undefined,
+      });
+    }
     case 'record':
       throw new BroError('bad-args', `\`${method}\` is interactive -- run it via the bro CLI, not the driver`, {
         needsHuman: true,
@@ -472,6 +499,10 @@ async function main(): Promise<void> {
     const kind = NORMALIZE_KIND[String(env.kind)] ?? String(env.kind);
     const data: Record<string, unknown> = { kind, retriable: env.retriable ?? false };
     if (env.hint) data.hint = env.hint;
+    // search errors: the spec'd {reason, retry_after, screenshot} plus per-engine attempts
+    for (const k of ['reason', 'retry_after', 'screenshot', 'attempts'] as const) {
+      if ((env as Record<string, unknown>)[k] !== undefined) data[k] = (env as Record<string, unknown>)[k];
+    }
     Object.assign(data, remediationFor(kind, req.method, req.params ?? {}, env));
     writeFrame({ jsonrpc: '2.0', error: { code: codeFor(kind), message: env.message, data }, id });
     process.exit(0); // exit 0 after writing any valid response frame
