@@ -32,6 +32,7 @@ const KIND_CODE: Record<string, number> = {
   timeout: -32004,
   runtime: -32603, internal: -32603, 'no-downloads': -32603, 'bot-blocked': -32603,
   'no-results': -32001, 'search-failed': -32603,
+  'no-answer': -32001, 'ask-failed': -32603, unsupported: -32602,
   auth_required: -32010, 'auth-expired': -32010,
   scope_required: -32011,
 };
@@ -186,6 +187,18 @@ function describeDocBase(): Record<string, unknown> {
         output: 'json',
         effect: 'read',
         notes: 'reads public search engines only; errors carry {kind: bot-blocked|no-results|search-failed, reason, retry_after (s), screenshot, attempts}. State: $BRO_STATE_DIR',
+      },
+      {
+        name: 'ask',
+        description: 'ask logged-out AI answer engines in their own scratch-browser tab: perplexity -> brave-ask -> bing-copilot -> google-ai-mode fallback, AI pacing (>=30 s gap, 6 per 10 min per engine), a bot check or sign-up wall stops that engine (never solved). Returns {engine, prompt, answer:{text,chars,sha256,complete}, citations:[{ord,url,domain,title,surface}], skipped:[{engine,reason}], timing}',
+        args: [
+          { name: 'prompt', type: 'string', required: true, positional: true, help: 'the question (quote multi-word prompts)' },
+          { name: 'engine', type: 'string', help: 'perplexity|brave-ask|bing-copilot|google-ai-mode (opt-in, not implemented yet: duck-ai|chatgpt|gemini|kagi), or a comma list to set the order' },
+          { name: 'max-wait', type: 'int', help: 'ms to wait for an engine pacing slot before skipping it (default 60000)' },
+        ],
+        output: 'json',
+        effect: 'read',
+        notes: 'reads public AI answer engines only, logged out; errors carry {kind: bot-blocked|no-answer|ask-failed|unsupported, reason, retry_after (s), screenshot, attempts}. State: $BRO_STATE_DIR',
       },
       {
         name: 'auth login',
@@ -414,6 +427,15 @@ export async function dispatch(method: string, params: Record<string, unknown>):
         saveHtmlDir: process.env.BRO_SEARCH_SAVE_HTML || undefined,
       });
     }
+    case 'ask': {
+      const { ask, parseAskEngines } = await import('./lib/ask/ask.ts');
+      const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v));
+      return ask(String(params.prompt ?? ''), {
+        engines: parseAskEngines(params.engine === undefined ? undefined : String(params.engine)),
+        maxWaitMs: num(params['max-wait'] ?? params.max_wait ?? params.maxWait),
+        saveHtmlDir: process.env.BRO_ASK_SAVE_HTML || undefined,
+      });
+    }
     case 'record':
       throw new BroError('bad-args', `\`${method}\` is interactive -- run it via the bro CLI, not the driver`, {
         needsHuman: true,
@@ -499,7 +521,7 @@ async function main(): Promise<void> {
     const kind = NORMALIZE_KIND[String(env.kind)] ?? String(env.kind);
     const data: Record<string, unknown> = { kind, retriable: env.retriable ?? false };
     if (env.hint) data.hint = env.hint;
-    // search errors: the spec'd {reason, retry_after, screenshot} plus per-engine attempts
+    // search/ask errors: the spec'd {reason, retry_after, screenshot} plus per-engine attempts
     for (const k of ['reason', 'retry_after', 'screenshot', 'attempts'] as const) {
       if ((env as Record<string, unknown>)[k] !== undefined) data[k] = (env as Record<string, unknown>)[k];
     }
