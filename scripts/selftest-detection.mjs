@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Bot-detection self-test for a LIVE bro browser.
 //
 // Opens https://bot-detector.rebrowser.net/ in a NEW tab of an already-running browser (by CDP port or
