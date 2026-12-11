@@ -14,7 +14,11 @@ bro has two front doors over the same workflow engine:
   exits 0 after any valid response (even an error). stdout carries ONLY the frame — logs go to stderr.
 - TTY guard: bare run in a terminal prints a hint and exits 1 (never blocks on stdin).
 - Verbs: `doctor`, `version`, `site list`, `session list`, `session launch`, `session quit`,
-  `page open`, `page exec`, `workflow run`, `workflow run-all`, `auth login`.
+  `page open`, `page exec`, `workflow run`, `workflow run-all`, `search`, `auth login`.
+  `search` (`bim bro search "q" [--engine ddg] [--n 5]`) takes ONE positional `query` -- quote a
+  multi-word query; no `search <word>` verb exists, so it can never shadow or be shadowed (#37).
+  Its error frames add `data.reason`, `data.retry_after` (s), `data.screenshot` and
+  `data.attempts`; kinds `bot-blocked`, `no-results`, `search-failed`.
   `session launch` always runs detached in driver mode (returns once LIVE). `auth login` spawns a
   detached headed login window and returns `{site, pid, status: waiting-for-human|already-waiting,
   log, next}` as soon as the window is up; the human logs in there and auth is saved on detection

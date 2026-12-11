@@ -38,6 +38,11 @@ function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], json: false, headed: false, detach: false, reload: false, full: false, yolo: false, typos: false, dryRun: false, params: {} };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
+    if (a === '-n') {
+      // `bro search <query> -n 5` (the only short flag)
+      out.params['n'] = argv[++i] ?? '';
+      continue;
+    }
     if (!a.startsWith('--')) {
       out._.push(a);
       continue;
@@ -60,6 +65,7 @@ function parseArgs(argv: string[]): Args {
     else if (key === 'month') out.month = inlineVal ?? argv[++i];
     else if (key === 'date-stamp') out.dateStamp = inlineVal ?? 'today';
     else if (key === 'kind') out.kind = inlineVal ?? argv[++i];
+    else if (key === 'resolve') out.params['resolve'] = 'true'; // bool flag: never eat the next arg
     else out.params[key] = inlineVal ?? argv[++i] ?? '';
   }
   return out;
@@ -334,6 +340,30 @@ async function main(): Promise<number> {
       return 0;
     }
 
+    case 'search': {
+      // `bro search <query...> [--engine ddg|bing|google|brave[,..]] [-n N] [--max-wait ms] [--resolve] [--json]`
+      const { search, parseEngines } = await import('./lib/search/search.ts');
+      const query = parsed.rest.join(' ');
+      const n = args.params['n'] !== undefined ? Number(args.params['n']) : undefined;
+      const maxWait = args.params['max-wait'] !== undefined ? Number(args.params['max-wait']) : undefined;
+      const out = await search(query, {
+        engines: parseEngines(args.params['engine']),
+        n,
+        maxWaitMs: maxWait,
+        resolve: 'resolve' in args.params,
+        saveHtmlDir: process.env.BRO_SEARCH_SAVE_HTML || undefined,
+      });
+      emit(args, true, out as unknown as Record<string, unknown>);
+      if (!args.json) {
+        process.stdout.write(`# ${out.engine}: ${out.query}  (${out.results.length} results, ${out.timing.total_ms} ms)\n`);
+        for (const s of out.skipped) process.stdout.write(`# skipped ${s.engine}: ${s.reason}${s.retry_after !== undefined ? ` (retry after ${s.retry_after}s)` : ''}\n`);
+        for (const r of out.results) {
+          process.stdout.write(`${r.rank}. ${r.title}\n   ${r.url}${r.resolved === false ? '  (unresolved redirect)' : ''}\n${r.snippet ? `   ${r.snippet}\n` : ''}`);
+        }
+      }
+      return 0;
+    }
+
     case 'session.list': {
       const all = readSessions();
       const rows: Array<Record<string, unknown>> = [];
@@ -353,7 +383,7 @@ async function main(): Promise<number> {
 
     default:
       throw new BroError('bad-args', `unknown verb "${verb ?? ''}"`, {
-        hint: 'verbs: auth login, session list|launch|quit, page open|exec, workflow run|run-all, site list, record, new, describe',
+        hint: 'verbs: auth login, session list|launch|quit, page open|exec, workflow run|run-all, search, site list, record, new, describe',
       });
   }
 }
@@ -377,6 +407,7 @@ function capabilityDoc(): Record<string, unknown> {
       { name: 'new', args: '<site> <workflow> --kind <kind>', interactive: false },
       { name: 'workflow run', args: '<site> <workflow> [--dry-run] [--month] [--date-stamp[=YYYY-MM-DD]] [--headed]', interactive: false },
       { name: 'workflow run-all', args: '--kind <kind> [--month] [--dry-run]', interactive: false },
+      { name: 'search', args: '<query> [--engine ddg|bing|google|brave[,..]] [-n N] [--max-wait ms] [--resolve]  (own tab in the scratch browser; host-wide pacing; a bot check stops that engine)', interactive: false },
       { name: 'site list', args: '', interactive: false },
       { name: 'describe', args: '', interactive: false },
     ],
