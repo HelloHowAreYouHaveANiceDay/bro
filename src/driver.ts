@@ -290,7 +290,9 @@ export async function doctor(): Promise<Record<string, unknown>> {
   // launches prefer an installed Chrome (bot detectors flag Chrome for Testing). Never fails doctor.
   try {
     const { detectInstalledBrowsers } = await import('./lib/browsers.ts');
-    const installed = detectInstalledBrowsers();
+    // presence only: no `--version` subprocess per browser (slow cold starts made doctor time out on
+    // hosted CI runners that ship Chrome + Edge); Mac versions still come from Info.plist.
+    const installed = detectInstalledBrowsers({ exec: () => undefined });
     const wanted: Array<[string, string]> = [['chrome', 'Google Chrome']];
     if (process.platform === 'win32') wanted.push(['msedge', 'Microsoft Edge']);
     for (const [channel, label] of wanted) {
