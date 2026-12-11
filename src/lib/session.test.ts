@@ -40,6 +40,8 @@ const mockState = vi.hoisted(() => {
     launch: vi.fn(async () => launchedBrowser as unknown as Browser),
     launchPersistentContext: vi.fn(async () => persistentContext as unknown as BrowserContext),
     chromeInstalled: false,
+    profileState: { exists: false } as { exists: boolean; meta?: { channel: string; recordedAt: string; origin: 'created' | 'assumed' } },
+    writeProfileMeta: vi.fn(),
     getSession: vi.fn<(siteId: string) => { site: string; port: number; pid: number; startedAt: string } | undefined>(),
     probeCDP: vi.fn<(port: number) => Promise<string | null>>(),
   };
@@ -55,8 +57,22 @@ vi.mock('./playwright.ts', async (importOriginal) => ({
       launchPersistentContext: mockState.launchPersistentContext,
     },
   }),
-  chromeInstalled: () => mockState.chromeInstalled,
 }));
+
+vi.mock('./browsers.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./browsers.ts')>();
+  return {
+    ...real,
+    // Chrome at the path Playwright finds by channel on this platform (no executablePath needed)
+    detectInstalledBrowsers: () =>
+      mockState.chromeInstalled
+        ? [{ name: 'Google Chrome', channel: 'chrome', executablePath: real.chromeInstallPaths(process.platform, process.env)[0]!, version: '150.0.0.1', source: 'system' as const }]
+        : [],
+    readProfileState: () => mockState.profileState,
+    writeProfileMeta: (dir: string, meta: unknown) => mockState.writeProfileMeta(dir, meta),
+    browserVersion: () => null,
+  };
+});
 
 vi.mock('./sessions.ts', () => ({
   getSession: (siteId: string) => mockState.getSession(siteId),
@@ -95,6 +111,7 @@ beforeEach(() => {
   mockState.currentSession = undefined;
   mockState.cdpReachable = true;
   mockState.chromeInstalled = false;
+  mockState.profileState = { exists: false };
   mockState.getSession.mockImplementation(() => mockState.currentSession);
   mockState.probeCDP.mockImplementation(async (port: number) =>
     mockState.cdpReachable ? `http://127.0.0.1:${port}` : null,
@@ -260,13 +277,13 @@ describe('driver switch (BRO_DRIVER)', () => {
     vi.restoreAllMocks();
   });
 
-  it('default (unset): public launch keeps the flag, the channel and the webdriver init script', async () => {
-    mockState.chromeInstalled = true; // must NOT switch channel without patchright
+  it('default (unset): public launch keeps the flag and the webdriver init script; prefers installed Chrome', async () => {
+    mockState.chromeInstalled = true; // channel policy (#49): public launches prefer a real Chrome under either driver
     const { openSession: open } = await freshSession({});
     await open(makeSite({ public: true }), { channel: 'chromium' });
     expect(mockState.launch).toHaveBeenCalledWith({
       chromiumSandbox: true,
-      channel: 'chromium',
+      channel: 'chrome',
       headless: true,
       args: [AUTOMATION_FLAG],
     });
@@ -339,6 +356,62 @@ describe('driver switch (BRO_DRIVER)', () => {
     expect(hostOpts.args[0]).toMatch(/^--remote-debugging-port=/);
     expect(hostOpts.args[1]).toMatch(/^--window-size=/);
     expect(hostOpts.args).not.toContain(AUTOMATION_FLAG);
+  });
+});
+
+describe('channel policy at launch (#49)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('a logged-in persistent profile with no record keeps the configured channel even when Chrome is installed, and records it', async () => {
+    vi.spyOn(fs, 'mkdirSync').mockReturnValue(undefined);
+    mockState.chromeInstalled = true;
+    mockState.profileState = { exists: true };
+    const { openSession: open } = await freshSession({ BRO_DRIVER: 'patchright' });
+    await open(makeSite({ id: 'gsc', browser: 'persistent', headed: true }), { channel: 'chromium' });
+    const [dir, o] = mockState.launchPersistentContext.mock.calls[0] as unknown as [string, { channel: string; executablePath?: string }];
+    expect(dir).toBe('C:/tmp/profile');
+    expect(o.channel).toBe('chromium');
+    expect(o.executablePath).toBeUndefined();
+    expect(mockState.writeProfileMeta).toHaveBeenCalledWith('C:/tmp/profile', expect.objectContaining({ channel: 'chromium', origin: 'assumed' }));
+  });
+
+  it('a recorded profile launches its recorded channel and is not re-recorded', async () => {
+    vi.spyOn(fs, 'mkdirSync').mockReturnValue(undefined);
+    mockState.chromeInstalled = true;
+    mockState.profileState = { exists: true, meta: { channel: 'msedge', recordedAt: '2026-12-01T00:00:00.000Z', origin: 'created' } };
+    const { startPersistentSession } = await freshSession({});
+    await startPersistentSession(makeSite({ id: 'schwab', browser: 'persistent', interactive: true }), { channel: 'chromium' });
+    const [, o] = mockState.launchPersistentContext.mock.calls[0] as unknown as [string, { channel: string }];
+    expect(o.channel).toBe('msedge');
+    expect(mockState.writeProfileMeta).not.toHaveBeenCalled();
+  });
+
+  it('scratch (public persistent) moves to Chrome in a sibling profile dir; the session row records the browser', async () => {
+    vi.spyOn(fs, 'mkdirSync').mockReturnValue(undefined);
+    mockState.chromeInstalled = true;
+    mockState.profileState = { exists: true }; // an old chromium scratch profile
+    const mod = await freshSession({});
+    await mod.startPersistentSession(makeSite({ id: 'scratch', public: true, browser: 'persistent' }), { channel: 'chromium' });
+    const [dir, o] = mockState.launchPersistentContext.mock.calls[0] as unknown as [string, { channel: string }];
+    expect(o.channel).toBe('chrome');
+    expect(dir).toBe('C:/tmp/profile-chrome');
+    const rows: unknown[] = [];
+    await mod.runLiveSession({
+      site: { id: 'scratch', name: 'Scratch' }, port: 9333, pid: 1, startedAt: 'x', detectionTimeoutMs: 10,
+      setSession: (r) => rows.push(r), removeSession: vi.fn(), emitLive: vi.fn(), detectLogin: async () => true,
+      keepAlive: async () => {}, closeContext: async () => {}, onSignal: vi.fn(), onContextClose: vi.fn(), writeStderr: vi.fn(), exit: vi.fn(),
+    });
+    expect(rows[0]).toMatchObject({ site: 'scratch', browser: { channel: 'chrome', version: '150.0.0.1', profileDir: 'C:/tmp/profile-chrome', reason: 'preferred' } });
+  });
+
+  it('BRO_BROWSER_CHANNEL overrides the policy for public launches', async () => {
+    mockState.chromeInstalled = true;
+    const { openSession: open } = await freshSession({ BRO_BROWSER_CHANNEL: 'chromium' });
+    await open(makeSite({ public: true }), { channel: 'chromium' });
+    expect(mockState.launch).toHaveBeenLastCalledWith(expect.objectContaining({ channel: 'chromium' }));
   });
 });
 

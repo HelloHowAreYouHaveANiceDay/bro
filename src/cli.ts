@@ -66,6 +66,7 @@ function parseArgs(argv: string[]): Args {
     else if (key === 'date-stamp') out.dateStamp = inlineVal ?? 'today';
     else if (key === 'kind') out.kind = inlineVal ?? argv[++i];
     else if (key === 'resolve') out.params['resolve'] = 'true'; // bool flag: never eat the next arg
+    else if (key === 'check') out.params['check'] = 'true'; // bool flag (browser install --check)
     else out.params[key] = inlineVal ?? argv[++i] ?? '';
   }
   return out;
@@ -384,7 +385,37 @@ async function main(): Promise<number> {
       return 0;
     }
 
+    case 'browser.list': {
+      const { browserList } = await import('./lib/browsers.ts');
+      const { activeDriver, driverChromiumExecutables } = await import('./lib/playwright.ts');
+      const out = browserList({ activeDriver: activeDriver(), driverExecutables: driverChromiumExecutables() });
+      emit(args, true, out);
+      if (!args.json) {
+        for (const br of out['browsers'] as Array<Record<string, unknown>>) {
+          const tag = br['source'] === 'playwright' ? `  [${(br['usedBy'] as string[]).join(',') || 'unused by this bro (stale)'}]` : '';
+          process.stderr.write(`${String(br['channel']).padEnd(14)} ${String(br['version'] ?? '?').padEnd(16)} ${String(br['source']).padEnd(10)} ${br['executablePath']}${tag}\n`);
+        }
+        const pub = out['publicChannel'] as Record<string, unknown>;
+        process.stderr.write(`public/scratch launches use: ${pub['channel']}${pub['executablePath'] ? ` (${pub['executablePath']})` : ''} [${pub['reason']}]\n`);
+      }
+      return 0;
+    }
+
+    case 'browser.install': {
+      const which = a ?? '';
+      if (which !== 'chrome') throw new BroError('bad-args', 'usage: bro browser install chrome [--check]', { detail: { available: ['chrome'] } });
+      const { installChrome } = await import('./lib/browsers.ts');
+      const r = await installChrome({ check: args.params['check'] === 'true' });
+      emit(args, true, r as unknown as Record<string, unknown>);
+      if (!args.json) {
+        if (r.status === 'installed' || r.status === 'already-installed') process.stderr.write(`Chrome ${r.status}: ${r.browser?.executablePath} (${r.browser?.version ?? '?'})\n`);
+        else process.stderr.write(`${r.status}: ${JSON.stringify(r.plan, null, 2)}\n`);
+      }
+      return 0;
+    }
+
     case 'session.list': {
+      const { sessionBrowserInfo } = await import('./lib/browsers.ts');
       const all = readSessions();
       const rows: Array<Record<string, unknown>> = [];
       for (const [id, sctx] of Object.entries(all)) {
@@ -394,8 +425,10 @@ async function main(): Promise<number> {
         const ep = hostAlive ? await sessionEndpoint(sctx) : null;
         const alive = !!ep;
         const host = ep?.host ?? sctx.host ?? null;
-        rows.push({ site: id, port: sctx.port, host, pid: sctx.pid, startedAt: sctx.startedAt, alive, hostAlive });
-        if (!args.json) process.stderr.write(`${id}  port ${sctx.port}${host ? ` (${host})` : ''}  ${alive ? 'LIVE' : hostAlive ? 'dead (port closed)' : 'stale (host gone)'}\n`);
+        const browser = sessionBrowserInfo(id, sctx);
+        rows.push({ site: id, port: sctx.port, host, pid: sctx.pid, startedAt: sctx.startedAt, alive, hostAlive, browser });
+        const brText = browser ? `  ${browser['channel']}${browser['version'] ? ` ${browser['version']}` : ''}` : '';
+        if (!args.json) process.stderr.write(`${id}  port ${sctx.port}${host ? ` (${host})` : ''}  ${alive ? 'LIVE' : hostAlive ? 'dead (port closed)' : 'stale (host gone)'}${brText}\n`);
       }
       emit(args, true, { sessions: rows });
       return 0;
@@ -403,7 +436,7 @@ async function main(): Promise<number> {
 
     default:
       throw new BroError('bad-args', `unknown verb "${verb ?? ''}"`, {
-        hint: 'verbs: auth login, session list|launch|quit, page open|exec, workflow run|run-all, search, ask, site list, record, new, describe',
+        hint: 'verbs: auth login, session list|launch|quit, page open|exec, workflow run|run-all, search, ask, browser list|install, site list, record, new, describe',
       });
   }
 }
@@ -429,6 +462,8 @@ function capabilityDoc(): Record<string, unknown> {
       { name: 'workflow run-all', args: '--kind <kind> [--month] [--dry-run]', interactive: false },
       { name: 'search', args: '<query> [--engine ddg|bing|google|brave[,..]] [-n N] [--max-wait ms] [--resolve]  (own tab in the scratch browser; host-wide pacing; a bot check stops that engine)', interactive: false },
       { name: 'ask', args: '<prompt> [--engine perplexity|brave-ask|bing-copilot|google-ai-mode[,..]] [--max-wait ms]  (logged-out AI answer + citations; own scratch tab; AI pacing; a bot check or wall stops that engine)', interactive: false },
+      { name: 'browser list', args: '  (installed Chrome/Edge + Playwright Chromium builds; what public launches use)', interactive: false },
+      { name: 'browser install', args: 'chrome [--check]  (Mac: unprivileged signed install into ~/Applications; else a needs-human envelope)', interactive: false },
       { name: 'site list', args: '', interactive: false },
       { name: 'describe', args: '', interactive: false },
     ],
