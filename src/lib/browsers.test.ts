@@ -214,6 +214,11 @@ describe('preferredBrowser / resolveLaunch (the one channel policy)', () => {
   });
 });
 
+// The Mac install flow runs real temp-dir fs ops with POSIX target paths (macUserChromeApp). It only
+// ever executes on darwin; on Windows the mixed C:\ + POSIX paths make the fake runner's path
+// matching meaningless, so those flow tests are skipped there (planning/parse tests still run).
+const NOT_MAC_FS = process.platform === 'win32';
+
 describe('Chrome install decision + Mac flow (fake runner, no network)', () => {
   const tmps: string[] = [];
   afterEach(() => {
@@ -270,7 +275,7 @@ describe('Chrome install decision + Mac flow (fake runner, no network)', () => {
     await expect(installChrome({ check: true }, { ...deps, platform: 'win32' })).resolves.toMatchObject({ status: 'needs-human' });
   });
 
-  it('Mac: download -> attach -> verify Google signature -> ditto -> detach -> verify copy + --version; temp dir removed', async () => {
+  it.skipIf(NOT_MAC_FS)('Mac: download -> attach -> verify Google signature -> ditto -> detach -> verify copy + --version; temp dir removed', async () => {
     const { deps, calls, target, exe, tmpdir } = macInstall();
     const r = await installChrome({}, deps);
     expect(r).toMatchObject({ status: 'installed', browser: { channel: 'chrome', executablePath: exe, version: '150.0.7871.42', source: 'user' } });
@@ -289,7 +294,7 @@ describe('Chrome install decision + Mac flow (fake runner, no network)', () => {
     expect(calls.flat().join(' ')).not.toMatch(/sudo/);
   });
 
-  it('Mac: a non-Google signature never gets copied and returns needs-human with link + admin command', async () => {
+  it.skipIf(NOT_MAC_FS)('Mac: a non-Google signature never gets copied and returns needs-human with link + admin command', async () => {
     const { deps, calls, tmpdir } = macInstall({ codesign: CODESIGN_OTHER });
     const err = await installChrome({}, deps).catch((e) => e);
     expect(err).toBeInstanceOf(BroError);
@@ -302,7 +307,7 @@ describe('Chrome install decision + Mac flow (fake runner, no network)', () => {
     expect(fs.readdirSync(tmpdir)).toEqual([]);
   });
 
-  it('Mac: download / attach / verify failures all end in needs-human', async () => {
+  it.skipIf(NOT_MAC_FS)('Mac: download / attach / verify failures all end in needs-human', async () => {
     for (const over of [
       { download: async () => { throw new Error('offline'); } },
       { attachStatus: 1 },
