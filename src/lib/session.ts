@@ -1,11 +1,27 @@
 import fs from 'node:fs';
 import type { Browser, BrowserContext } from 'playwright';
 import type { SiteConfig } from './types.ts';
-import { loadPlaywright } from './playwright.ts';
+import { activeDriver, automationArgs, chromeInstalled, effectiveChannel, loadPlaywright, wantsWebdriverOverride } from './playwright.ts';
 import { authPath, authMetaPath, profileDir } from './paths.ts';
 
 // See context.ts: load via createRequire (runtime-dir-pinned in the SEA), not a static import.
+// BRO_DRIVER=patchright swaps in the patchright package; `driver` records which one was loaded.
 const { chromium } = loadPlaywright();
+const driver = activeDriver();
+
+/** Channel to launch: unchanged under playwright; under patchright prefers an installed Chrome (see playwright.ts). */
+function launchChannel(channel: string): string {
+  if (driver !== 'patchright') return channel;
+  return effectiveChannel(channel, { driver, env: process.env, chromeInstalled: chromeInstalled() });
+}
+
+/** Hide navigator.webdriver via a JS getter -- playwright only (patchright's launch flag covers it). */
+async function maybeOverrideWebdriver(context: BrowserContext): Promise<void> {
+  if (!wantsWebdriverOverride(driver)) return;
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => false });
+  });
+}
 import { authExpired } from './errors.ts';
 import { getSession, sessionEndpoint, pickPort } from './sessions.ts';
 import type { LiveSession } from './sessions.ts';
@@ -82,11 +98,11 @@ export async function openSession(
     const dir = profileDir(site.id);
     fs.mkdirSync(dir, { recursive: true });
     const context = await chromium.launchPersistentContext(dir, { chromiumSandbox: true,
-      channel: opts.channel,
+      channel: launchChannel(opts.channel),
       headless: false, // persistent + headless defeats the purpose and is itself detectable
       acceptDownloads: true,
       viewport: null,
-      args: ['--disable-blink-features=AutomationControlled', randomWindowSizeArg()],
+      args: [...automationArgs(driver), randomWindowSizeArg()],
     });
     return { context, close: async () => { await context.close(); } };
   }
@@ -94,14 +110,12 @@ export async function openSession(
   // Public sites have no stored credentials -- launch a fresh context with no storageState.
   if (site.public) {
     const browser = await chromium.launch({ chromiumSandbox: true,
-      channel: opts.channel,
+      channel: launchChannel(opts.channel),
       headless: !(opts.headed || site.headed),
-      args: ['--disable-blink-features=AutomationControlled'],
+      args: automationArgs(driver),
     });
     const context = await browser.newContext({ acceptDownloads: true, viewport: null });
-    await context.addInitScript(() => {
-      Object.defineProperty(navigator, 'webdriver', { get: () => false });
-    });
+    await maybeOverrideWebdriver(context);
     return { browser, context, close: async () => { await context.close(); await browser.close(); } };
   }
 
@@ -109,19 +123,18 @@ export async function openSession(
   if (!fs.existsSync(statePath)) throw authExpired(site.id);
 
   const browser = await chromium.launch({ chromiumSandbox: true,
-    channel: opts.channel,
+    channel: launchChannel(opts.channel),
     headless: !(opts.headed || site.headed),
     // suppress the loudest automation signal so bot-detection (e.g. Cloudflare) doesn't challenge/block
-    args: ['--disable-blink-features=AutomationControlled'],
+    // (patchright adds this flag itself, so automationArgs() is empty there)
+    args: automationArgs(driver),
   });
   const context = await browser.newContext({
     storageState: statePath,
     acceptDownloads: true,
     viewport: null,
   });
-  await context.addInitScript(() => {
-    Object.defineProperty(navigator, 'webdriver', { get: () => false });
-  });
+  await maybeOverrideWebdriver(context);
   return {
     browser,
     context,
@@ -175,13 +188,13 @@ export async function startPersistentSession(
   fs.mkdirSync(dir, { recursive: true });
   const port = await pickPort();
   const context = await chromium.launchPersistentContext(dir, { chromiumSandbox: true,
-    channel: opts.channel,
+    channel: launchChannel(opts.channel),
     headless: false,
     acceptDownloads: true,
     viewport: null,
     args: [
       `--remote-debugging-port=${port}`,
-      '--disable-blink-features=AutomationControlled',
+      ...automationArgs(driver),
       randomWindowSizeArg(),
     ],
   });

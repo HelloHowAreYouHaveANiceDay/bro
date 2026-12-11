@@ -1,5 +1,8 @@
 import type { Browser, BrowserContext } from 'playwright';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SiteConfig } from './types.ts';
 
 const mockState = vi.hoisted(() => {
@@ -36,12 +39,15 @@ const mockState = vi.hoisted(() => {
     connectOverCDP: vi.fn(async () => liveBrowser as unknown as Browser),
     launch: vi.fn(async () => launchedBrowser as unknown as Browser),
     launchPersistentContext: vi.fn(async () => persistentContext as unknown as BrowserContext),
+    chromeInstalled: false,
     getSession: vi.fn<(siteId: string) => { site: string; port: number; pid: number; startedAt: string } | undefined>(),
     probeCDP: vi.fn<(port: number) => Promise<string | null>>(),
   };
 });
 
-vi.mock('./playwright.ts', () => ({
+vi.mock('./playwright.ts', async (importOriginal) => ({
+  // keep the real driver-selection helpers (activeDriver, automationArgs, ...); fake only the package load
+  ...(await importOriginal<typeof import('./playwright.ts')>()),
   loadPlaywright: () => ({
     chromium: {
       connectOverCDP: mockState.connectOverCDP,
@@ -49,6 +55,7 @@ vi.mock('./playwright.ts', () => ({
       launchPersistentContext: mockState.launchPersistentContext,
     },
   }),
+  chromeInstalled: () => mockState.chromeInstalled,
 }));
 
 vi.mock('./sessions.ts', () => ({
@@ -62,7 +69,9 @@ vi.mock('./sessions.ts', () => ({
   },
 }));
 
-vi.mock('./paths.ts', () => ({
+vi.mock('./paths.ts', async (importOriginal) => ({
+  // real runtimeDir/isInsideDir (driver resolution tests below); fake per-site paths
+  ...(await importOriginal<typeof import('./paths.ts')>()),
   authMetaPath: vi.fn(() => 'C:/tmp/auth.meta.json'),
   authPath: vi.fn(() => 'C:/tmp/auth.json'),
   profileDir: vi.fn(() => 'C:/tmp/profile'),
@@ -85,6 +94,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockState.currentSession = undefined;
   mockState.cdpReachable = true;
+  mockState.chromeInstalled = false;
   mockState.getSession.mockImplementation(() => mockState.currentSession);
   mockState.probeCDP.mockImplementation(async (port: number) =>
     mockState.cdpReachable ? `http://127.0.0.1:${port}` : null,
@@ -229,5 +239,171 @@ describe('guardSessionHost (dialog race must not kill the session host)', () => 
     handlers.uncaughtException!(other);
     expect(rethrown).toEqual([other]);
     expect(isBenignDialogRace(new Error('Target closed'))).toBe(false);
+  });
+});
+
+const AUTOMATION_FLAG = '--disable-blink-features=AutomationControlled';
+
+/** Re-import session.ts so its module-level driver choice sees the current BRO_DRIVER. */
+async function freshSession(env: { BRO_DRIVER?: string; BRO_BROWSER_CHANNEL?: string }) {
+  vi.resetModules();
+  for (const k of ['BRO_DRIVER', 'BRO_BROWSER_CHANNEL'] as const) {
+    if (env[k] === undefined) vi.stubEnv(k, '');
+    else vi.stubEnv(k, env[k]);
+  }
+  return import('./session.ts');
+}
+
+describe('driver switch (BRO_DRIVER)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('default (unset): public launch keeps the flag, the channel and the webdriver init script', async () => {
+    mockState.chromeInstalled = true; // must NOT switch channel without patchright
+    const { openSession: open } = await freshSession({});
+    await open(makeSite({ public: true }), { channel: 'chromium' });
+    expect(mockState.launch).toHaveBeenCalledWith({
+      chromiumSandbox: true,
+      channel: 'chromium',
+      headless: true,
+      args: [AUTOMATION_FLAG],
+    });
+    expect(mockState.launchedContext.addInitScript).toHaveBeenCalledTimes(1);
+  });
+
+  it('default (unset): authed launch keeps the flag and the webdriver init script', async () => {
+    vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+    const { openSession: open } = await freshSession({});
+    await open(makeSite(), { channel: 'msedge', headed: true });
+    expect(mockState.launch).toHaveBeenCalledWith({
+      chromiumSandbox: true,
+      channel: 'msedge',
+      headless: false,
+      args: [AUTOMATION_FLAG],
+    });
+    expect(mockState.launchedBrowser.newContext).toHaveBeenCalledWith({
+      storageState: 'C:/tmp/auth.json',
+      acceptDownloads: true,
+      viewport: null,
+    });
+    expect(mockState.launchedContext.addInitScript).toHaveBeenCalledTimes(1);
+  });
+
+  it('default (unset): persistent + session-host launches keep the flag first after the port', async () => {
+    vi.spyOn(fs, 'mkdirSync').mockReturnValue(undefined);
+    const { openSession: open, startPersistentSession } = await freshSession({});
+    await open(makeSite({ browser: 'persistent' }), { channel: 'chromium' });
+    const [, persistentOpts] = mockState.launchPersistentContext.mock.calls[0] as unknown as [string, { channel: string; args: string[] }];
+    expect(persistentOpts.channel).toBe('chromium');
+    expect(persistentOpts.args[0]).toBe(AUTOMATION_FLAG);
+    expect(persistentOpts.args[1]).toMatch(/^--window-size=\d+,\d+$/);
+
+    await startPersistentSession(makeSite(), { channel: 'chromium' });
+    const [, hostOpts] = mockState.launchPersistentContext.mock.calls[1] as unknown as [string, { args: string[] }];
+    expect(hostOpts.args.slice(1, 2)).toEqual([AUTOMATION_FLAG]);
+  });
+
+  it('patchright: no extra flag, no JS webdriver override, installed Chrome preferred', async () => {
+    mockState.chromeInstalled = true;
+    const { openSession: open } = await freshSession({ BRO_DRIVER: 'patchright' });
+    await open(makeSite({ public: true }), { channel: 'chromium' });
+    expect(mockState.launch).toHaveBeenCalledWith({
+      chromiumSandbox: true,
+      channel: 'chrome',
+      headless: true,
+      args: [],
+    });
+    expect(mockState.launchedContext.addInitScript).not.toHaveBeenCalled();
+  });
+
+  it('patchright: BRO_BROWSER_CHANNEL wins over the Chrome preference; no Chrome keeps chromium', async () => {
+    mockState.chromeInstalled = true;
+    let mod = await freshSession({ BRO_DRIVER: 'patchright', BRO_BROWSER_CHANNEL: 'chromium' });
+    await mod.openSession(makeSite({ public: true }), { channel: 'chromium' });
+    expect(mockState.launch).toHaveBeenLastCalledWith(expect.objectContaining({ channel: 'chromium', args: [] }));
+
+    mockState.chromeInstalled = false;
+    mod = await freshSession({ BRO_DRIVER: 'patchright' });
+    await mod.openSession(makeSite({ public: true }), { channel: 'chromium' });
+    expect(mockState.launch).toHaveBeenLastCalledWith(expect.objectContaining({ channel: 'chromium', args: [] }));
+  });
+
+  it('patchright: session host launch drops the flag but keeps the debug port and window size', async () => {
+    vi.spyOn(fs, 'mkdirSync').mockReturnValue(undefined);
+    const { startPersistentSession } = await freshSession({ BRO_DRIVER: 'Patchright ' });
+    await startPersistentSession(makeSite(), { channel: 'chromium' });
+    const [, hostOpts] = mockState.launchPersistentContext.mock.calls[0] as unknown as [string, { args: string[] }];
+    expect(hostOpts.args).toHaveLength(2);
+    expect(hostOpts.args[0]).toMatch(/^--remote-debugging-port=/);
+    expect(hostOpts.args[1]).toMatch(/^--window-size=/);
+    expect(hostOpts.args).not.toContain(AUTOMATION_FLAG);
+  });
+});
+
+describe('playwright.ts driver helpers', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('activeDriver: default playwright, opt-in patchright, rejects unknown values', async () => {
+    const { activeDriver } = await vi.importActual<typeof import('./playwright.ts')>('./playwright.ts');
+    expect(activeDriver({})).toBe('playwright');
+    expect(activeDriver({ BRO_DRIVER: '' })).toBe('playwright');
+    expect(activeDriver({ BRO_DRIVER: 'playwright' })).toBe('playwright');
+    expect(activeDriver({ BRO_DRIVER: ' PatchRight ' })).toBe('patchright');
+    expect(() => activeDriver({ BRO_DRIVER: 'puppeteer' })).toThrow(/BRO_DRIVER must be/);
+  });
+
+  it('effectiveChannel only swaps the bundled chromium default, only under patchright', async () => {
+    const { effectiveChannel } = await vi.importActual<typeof import('./playwright.ts')>('./playwright.ts');
+    const pr = { driver: 'patchright' as const, env: {}, chromeInstalled: true };
+    expect(effectiveChannel('chromium', pr)).toBe('chrome');
+    expect(effectiveChannel('msedge', pr)).toBe('msedge');
+    expect(effectiveChannel('chromium', { ...pr, chromeInstalled: false })).toBe('chromium');
+    expect(effectiveChannel('chromium', { ...pr, env: { BRO_BROWSER_CHANNEL: 'chromium' } })).toBe('chromium');
+    expect(effectiveChannel('chromium', { ...pr, driver: 'playwright' })).toBe('chromium');
+  });
+
+  it('chromeInstalled checks the per-platform Chrome paths without touching the disk', async () => {
+    const { chromeInstalled, chromeInstallPaths } = await vi.importActual<typeof import('./playwright.ts')>('./playwright.ts');
+    const mac = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    expect(chromeInstalled('darwin', { HOME: '/Users/x' }, (p) => p === mac)).toBe(true);
+    expect(chromeInstalled('darwin', { HOME: '/Users/x' }, () => false)).toBe(false);
+    expect(chromeInstallPaths('win32', { PROGRAMFILES: 'C:\\Program Files' })).toEqual([
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    ]);
+    expect(chromeInstallPaths('linux', {})).toContain('/opt/google/chrome/chrome');
+  });
+
+  it('patchright resolves from the runtime dir first; the SEA never falls back to a checkout', async () => {
+    const { patchrightRequireBases, automationArgs, wantsWebdriverOverride } =
+      await vi.importActual<typeof import('./playwright.ts')>('./playwright.ts');
+    expect(patchrightRequireBases(false, '/rt', '/repo/src/lib/playwright.ts')).toEqual([
+      path.join('/rt', 'package.json'),
+      '/repo/src/lib/playwright.ts',
+    ]);
+    expect(patchrightRequireBases(true, '/rt', undefined)).toEqual([path.join('/rt', 'package.json')]);
+    expect(automationArgs('playwright')).toEqual([AUTOMATION_FLAG]);
+    expect(automationArgs('patchright')).toEqual([]);
+    expect(wantsWebdriverOverride('playwright')).toBe(true);
+    expect(wantsWebdriverOverride('patchright')).toBe(false);
+  });
+
+  it('loadPlaywright with BRO_DRIVER=patchright loads the runtime-dir patchright package', async () => {
+    const rt = fs.mkdtempSync(path.join(os.tmpdir(), 'bro-rt-'));
+    try {
+      const pkg = path.join(rt, 'node_modules', 'patchright');
+      fs.mkdirSync(pkg, { recursive: true });
+      fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'patchright', main: 'index.js' }));
+      fs.writeFileSync(path.join(pkg, 'index.js'), "module.exports = { chromium: { fake: 'runtime-patchright' } };");
+      vi.stubEnv('BRO_RUNTIME', rt);
+      vi.stubEnv('BRO_DRIVER', 'patchright');
+      const { loadPlaywright } = await vi.importActual<typeof import('./playwright.ts')>('./playwright.ts');
+      expect((loadPlaywright().chromium as unknown as { fake: string }).fake).toBe('runtime-patchright');
+    } finally {
+      fs.rmSync(rt, { recursive: true, force: true });
+    }
   });
 });
