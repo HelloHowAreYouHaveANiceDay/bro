@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brave Search</title>
+<link rel="stylesheet" href="/_app/immutable/assets/captcha.css">
+</head>
+<body class="theme-dark">
+<div id="app">
+  <main class="captcha-page svelte-1x2y3z">
+    <img class="logo" src="/static/img/brave-search-logo.svg" alt="Brave Search">
+    <h1 class="title">Verifying you&rsquo;re not a bot</h1>
+    <p class="subtitle">This should only take a few seconds. The page will refresh automatically.</p>
+    <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42"><div class="bar" style="width:42%"></div></div>
+    <p class="hint">Seeing this often? You may be sending a lot of searches in a short time.</p>
+  </main>
+</div>
+<script type="module">import("/_app/immutable/entry/captcha.js").then((m) => m.start({ difficulty: 18 }));</script>
+</body>
+</html>
