@@ -23,7 +23,9 @@ const isMac = process.platform === 'darwin';
 const outExe = path.join(root, process.platform === 'win32' ? 'bim-bro.exe' : 'bim-bro');
 const FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 
-// 1. Bundle the entry + all of bro's src + sucrase into one CJS file. playwright stays external.
+// 1. Bundle the entry + all of bro's src + sucrase into one CJS file. playwright stays external, and so
+//    does the optional patchright driver (BRO_DRIVER=patchright; loaded from the runtime dir by
+//    src/lib/playwright.ts, provisioned with `npm i --prefix <runtimeDir> patchright`).
 await build({
   entryPoints: [path.join(root, 'src', 'sea-entry.ts')],
   outfile: bundle,
@@ -31,7 +33,7 @@ await build({
   platform: 'node',
   format: 'cjs',
   target: 'node22',
-  external: ['playwright', 'playwright-core'],
+  external: ['playwright', 'playwright-core', 'patchright', 'patchright-core'],
   // Node SEA has no fetch of source maps; keep the blob lean.
   sourcemap: false,
   logLevel: 'info',

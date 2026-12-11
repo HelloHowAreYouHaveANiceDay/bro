@@ -30,5 +30,8 @@
   "devDependencies": {
     "esbuild": "^0.28.1",
     "sucrase": "^3.35.1"
+  },
+  "optionalDependencies": {
+    "patchright": "^1.65.2"
   }
 }
