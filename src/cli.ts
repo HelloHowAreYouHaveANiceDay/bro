@@ -364,6 +364,26 @@ async function main(): Promise<number> {
       return 0;
     }
 
+    case 'ask': {
+      // `bro ask <prompt...> [--engine perplexity|brave-ask|bing-copilot|google-ai-mode[,..]] [--max-wait ms] [--json]`
+      const { ask, parseAskEngines } = await import('./lib/ask/ask.ts');
+      const prompt = parsed.rest.join(' ');
+      const maxWait = args.params['max-wait'] !== undefined ? Number(args.params['max-wait']) : undefined;
+      const out = await ask(prompt, {
+        engines: parseAskEngines(args.params['engine']),
+        maxWaitMs: maxWait,
+        saveHtmlDir: process.env.BRO_ASK_SAVE_HTML || undefined,
+      });
+      emit(args, true, out as unknown as Record<string, unknown>);
+      if (!args.json) {
+        process.stdout.write(`# ${out.engine}: ${out.prompt}  (${out.answer.chars} chars, ${out.citations.length} citations, ${out.timing.total_ms} ms${out.answer.complete ? '' : ', cut at the deadline'})\n`);
+        for (const s of out.skipped) process.stdout.write(`# skipped ${s.engine}: ${s.reason}${s.retry_after !== undefined ? ` (retry after ${s.retry_after}s)` : ''}\n`);
+        process.stdout.write(`\n${out.answer.text}\n\n`);
+        for (const c of out.citations) process.stdout.write(`[${c.ord}] ${c.title || c.domain}\n    ${c.url}${c.resolved === false ? '  (unresolved redirect)' : ''}  (${c.surface})\n`);
+      }
+      return 0;
+    }
+
     case 'session.list': {
       const all = readSessions();
       const rows: Array<Record<string, unknown>> = [];
@@ -383,7 +403,7 @@ async function main(): Promise<number> {
 
     default:
       throw new BroError('bad-args', `unknown verb "${verb ?? ''}"`, {
-        hint: 'verbs: auth login, session list|launch|quit, page open|exec, workflow run|run-all, search, site list, record, new, describe',
+        hint: 'verbs: auth login, session list|launch|quit, page open|exec, workflow run|run-all, search, ask, site list, record, new, describe',
       });
   }
 }
@@ -408,6 +428,7 @@ function capabilityDoc(): Record<string, unknown> {
       { name: 'workflow run', args: '<site> <workflow> [--dry-run] [--month] [--date-stamp[=YYYY-MM-DD]] [--headed]', interactive: false },
       { name: 'workflow run-all', args: '--kind <kind> [--month] [--dry-run]', interactive: false },
       { name: 'search', args: '<query> [--engine ddg|bing|google|brave[,..]] [-n N] [--max-wait ms] [--resolve]  (own tab in the scratch browser; host-wide pacing; a bot check stops that engine)', interactive: false },
+      { name: 'ask', args: '<prompt> [--engine perplexity|brave-ask|bing-copilot|google-ai-mode[,..]] [--max-wait ms]  (logged-out AI answer + citations; own scratch tab; AI pacing; a bot check or wall stops that engine)', interactive: false },
       { name: 'site list', args: '', interactive: false },
       { name: 'describe', args: '', interactive: false },
     ],
