@@ -33,6 +33,7 @@ const KIND_CODE: Record<string, number> = {
   runtime: -32603, internal: -32603, 'no-downloads': -32603, 'bot-blocked': -32603,
   'no-results': -32001, 'search-failed': -32603,
   'no-answer': -32001, 'ask-failed': -32603, unsupported: -32602,
+  'needs-human': -32002,
   auth_required: -32010, 'auth-expired': -32010,
   scope_required: -32011,
 };
@@ -210,6 +211,26 @@ function describeDocBase(): Record<string, unknown> {
         effect: 'mutate',
         notes: 'no dry-run: opening the window is the action. Returns {site, pid, status: waiting-for-human|already-waiting, log, next}; the window auto-closes after login (15 min cap)',
       },
+      {
+        name: 'browser list',
+        description: 'usable browsers on this machine: Google Chrome (stable/beta/dev/canary), Microsoft Edge, Playwright Chromium builds (usedBy driver / stale), plus the channel public/scratch launches use. Returns {platform, browsers:[{name,channel,executablePath,version,source}], driver, publicChannel, override}',
+        args: [],
+        output: 'json',
+        effect: 'read',
+      },
+      {
+        name: 'browser install',
+        description: 'install a real browser for bro without admin rights: Mac -> official Google DMG, codesign + Team ID EQHXZ8M8AV verified, copied to ~/Applications. Anything needing admin returns kind needs-human with downloadUrl + the exact admin command (never sudo, never a password prompt)',
+        args: [
+          { name: 'browser', type: 'string', required: true, positional: true, help: 'chrome' },
+          { name: 'check', type: 'bool', help: 'report what it would do; change nothing' },
+          { name: 'dry-run', type: 'bool', help: 'same as --check' },
+        ],
+        output: 'json',
+        effect: 'mutate',
+        supports_dry_run: true,
+        notes: '--check is the dry run. Returns {status: installed|already-installed|would-install|needs-human, plan, browser}',
+      },
     ],
   };
 }
@@ -264,6 +285,24 @@ export async function doctor(): Promise<Record<string, unknown>> {
     ...(browserOk ? {} : { hint: 'the Chromium browser binary is a managed dependency',
       fix: 'install it once with the fix_cmd',
       fix_cmd: `${provisionCmd} && "${path.join(rt, 'node_modules', '.bin', 'playwright')}" install chromium` }) });
+
+  // Real browsers (optional, advisory): bro works with Playwright Chromium alone, but public/scratch/search
+  // launches prefer an installed Chrome (bot detectors flag Chrome for Testing). Never fails doctor.
+  try {
+    const { detectInstalledBrowsers } = await import('./lib/browsers.ts');
+    const installed = detectInstalledBrowsers();
+    const wanted: Array<[string, string]> = [['chrome', 'Google Chrome']];
+    if (process.platform === 'win32') wanted.push(['msedge', 'Microsoft Edge']);
+    for (const [channel, label] of wanted) {
+      const hit = installed.find((b) => b.channel === channel);
+      checks.push({ name: `browser:${channel}`, ok: !!hit, optional: true,
+        detail: hit ? `${hit.executablePath} (${hit.version ?? 'version unknown'}, ${hit.source})` : `${label} not installed`,
+        ...(hit ? {} : channel === 'chrome'
+          ? { hint: 'public/scratch/search sessions prefer a real Chrome (Chromium for Testing is flagged by bot detectors)',
+            fix: 'install it with the fix_cmd (unprivileged on Mac; otherwise it returns the admin command)', fix_cmd: 'bim bro browser install chrome' }
+          : { hint: 'Microsoft Edge is the Windows fallback when Chrome is absent', fix: 'reinstall Edge from https://www.microsoft.com/edge' }) });
+    }
+  } catch { /* detection is advisory */ }
 
   // Distinguish three cases: (a) sites dir absent = not-yet-configured (optional/advisory),
   // (b) sites dir present but unreadable = genuine fault (hard failure), (c) healthy.
@@ -322,15 +361,28 @@ export async function dispatch(method: string, params: Record<string, unknown>):
       return doctor();
     case 'site.list':
       return siteList();
+    case 'browser.list': {
+      const { browserList } = await import('./lib/browsers.ts');
+      const { activeDriver, driverChromiumExecutables } = await import('./lib/playwright.ts');
+      return browserList({ activeDriver: activeDriver(), driverExecutables: driverChromiumExecutables() });
+    }
+    case 'browser.install': {
+      const which = String(params.browser ?? '');
+      if (which !== 'chrome') throw new BroError('bad-args', 'browser install: only `chrome` is supported', { hint: 'bim bro browser install chrome [--check]', detail: { available: ['chrome'] } });
+      const check = [params.check, params['dry-run'], params.dry_run].some((v) => v === true || v === 'true');
+      const { installChrome } = await import('./lib/browsers.ts');
+      return installChrome({ check });
+    }
     case 'session.list': {
       const { readSessions, sessionEndpoint } = await import('./lib/sessions.ts');
+      const { sessionBrowserInfo } = await import('./lib/browsers.ts');
       const { pidAlive } = await import('./lib/page.ts');
       const all = readSessions();
       const rows: Array<Record<string, unknown>> = [];
       for (const [id, s] of Object.entries(all)) {
         const hostAlive = pidAlive(s.pid);
         const ep = hostAlive ? await sessionEndpoint(s) : null;
-        rows.push({ site: id, port: s.port, host: ep?.host ?? s.host ?? null, pid: s.pid, startedAt: s.startedAt, alive: !!ep, hostAlive });
+        rows.push({ site: id, port: s.port, host: ep?.host ?? s.host ?? null, pid: s.pid, startedAt: s.startedAt, alive: !!ep, hostAlive, browser: sessionBrowserInfo(id, s) });
       }
       return { sessions: rows };
     }
@@ -461,6 +513,10 @@ export function remediationFor(
       hint: `run \`bim bro auth login ${site}\` to open a login window for the human, then retry once \`bim bro site list\` shows fresh auth`,
     };
   }
+  if (kind === 'needs-human') {
+    const command = (env.detail as { command?: unknown } | undefined)?.command;
+    if (command) return { remediation: { verb: String(command), interactive: true } };
+  }
   if (env.needsHuman) return { remediation: { verb: `bim bro ${method.replaceAll('.', ' ')}`, interactive: true } };
   return {};
 }
@@ -525,6 +581,8 @@ async function main(): Promise<void> {
     for (const k of ['reason', 'retry_after', 'screenshot', 'attempts'] as const) {
       if ((env as Record<string, unknown>)[k] !== undefined) data[k] = (env as Record<string, unknown>)[k];
     }
+    // needs-human (browser install): the download link + admin command the human needs
+    if (kind === 'needs-human' && (env as Record<string, unknown>).detail) data.detail = (env as Record<string, unknown>).detail;
     Object.assign(data, remediationFor(kind, req.method, req.params ?? {}, env));
     writeFrame({ jsonrpc: '2.0', error: { code: codeFor(kind), message: env.message, data }, id });
     process.exit(0); // exit 0 after writing any valid response frame

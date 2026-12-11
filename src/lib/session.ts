@@ -1,18 +1,68 @@
 import fs from 'node:fs';
 import type { Browser, BrowserContext } from 'playwright';
 import type { SiteConfig } from './types.ts';
-import { activeDriver, automationArgs, chromeInstalled, effectiveChannel, loadPlaywright, wantsWebdriverOverride } from './playwright.ts';
+import { activeDriver, automationArgs, loadPlaywright, wantsWebdriverOverride } from './playwright.ts';
 import { authPath, authMetaPath, profileDir } from './paths.ts';
+import {
+  browserVersion, defaultDetectDeps, detectInstalledBrowsers, readProfileState, resolveLaunch, writeProfileMeta, type LaunchChoice,
+} from './browsers.ts';
 
 // See context.ts: load via createRequire (runtime-dir-pinned in the SEA), not a static import.
 // BRO_DRIVER=patchright swaps in the patchright package; `driver` records which one was loaded.
 const { chromium } = loadPlaywright();
 const driver = activeDriver();
 
-/** Channel to launch: unchanged under playwright; under patchright prefers an installed Chrome (see playwright.ts). */
-function launchChannel(channel: string): string {
-  if (driver !== 'patchright') return channel;
-  return effectiveChannel(channel, { driver, env: process.env, chromeInstalled: chromeInstalled() });
+/**
+ * Which browser a launch uses -- the ONE resolver for every launch path below (policy: browsers.ts
+ * `resolveLaunch`). `configuredChannel` is loadConfig().browserChannel (BRO_BROWSER_CHANNEL or the
+ * platform default), i.e. what bro launched before the policy existed.
+ */
+export function chooseLaunch(site: SiteConfig, mode: 'persistent' | 'launch', configuredChannel: string): LaunchChoice {
+  return resolveLaunch({
+    site,
+    mode,
+    configuredChannel,
+    env: process.env,
+    platform: process.platform,
+    browsers: detectInstalledBrowsers(),
+    ...(mode === 'persistent' ? { profileDir: profileDir(site.id), profile: readProfileState } : {}),
+  });
+}
+
+/** Playwright launch options for a choice: channel, plus executablePath when Playwright can't find it by channel. */
+function browserOpts(choice: LaunchChoice): { channel: string; executablePath?: string } {
+  return { channel: choice.channel, ...(choice.executablePath ? { executablePath: choice.executablePath } : {}) };
+}
+
+/** After a successful persistent launch: record the profile's browser if it had no record yet. */
+function recordProfile(choice: LaunchChoice): void {
+  if (!choice.record || !choice.profileDir) return;
+  const rec = { ...choice.record };
+  if (rec.channel === 'chromium' && !rec.version) {
+    try {
+      rec.version = browserVersion(chromium.executablePath(), defaultDetectDeps());
+    } catch {
+      /* best effort */
+    }
+  }
+  try {
+    writeProfileMeta(choice.profileDir, rec);
+  } catch {
+    /* a read-only profile dir must not fail the launch */
+  }
+}
+
+/** Browser each site's session host launched in THIS process (runLiveSession puts it in the registry row). */
+const launchedBrowsers = new Map<string, NonNullable<LiveSession['browser']>>();
+
+function describeChoice(choice: LaunchChoice): NonNullable<LiveSession['browser']> {
+  return {
+    channel: choice.channel,
+    version: choice.record?.version ?? choice.version ?? null,
+    ...(choice.executablePath ? { executablePath: choice.executablePath } : {}),
+    ...(choice.profileDir ? { profileDir: choice.profileDir } : {}),
+    reason: choice.reason,
+  };
 }
 
 /** Hide navigator.webdriver via a JS getter -- playwright only (patchright's launch flag covers it). */
@@ -95,22 +145,24 @@ export async function openSession(
   // a genuine device fingerprint + the profile's own login cookies. No auth.json/storageState -- the
   // profile carries the session. For hardened fingerprinting sites that block a fresh context.
   if (site.browser === 'persistent') {
-    const dir = profileDir(site.id);
+    const choice = chooseLaunch(site, 'persistent', opts.channel);
+    const dir = choice.profileDir!;
     fs.mkdirSync(dir, { recursive: true });
     const context = await chromium.launchPersistentContext(dir, { chromiumSandbox: true,
-      channel: launchChannel(opts.channel),
+      ...browserOpts(choice),
       headless: false, // persistent + headless defeats the purpose and is itself detectable
       acceptDownloads: true,
       viewport: null,
       args: [...automationArgs(driver), randomWindowSizeArg()],
     });
+    recordProfile(choice);
     return { context, close: async () => { await context.close(); } };
   }
 
   // Public sites have no stored credentials -- launch a fresh context with no storageState.
   if (site.public) {
     const browser = await chromium.launch({ chromiumSandbox: true,
-      channel: launchChannel(opts.channel),
+      ...browserOpts(chooseLaunch(site, 'launch', opts.channel)),
       headless: !(opts.headed || site.headed),
       args: automationArgs(driver),
     });
@@ -123,7 +175,7 @@ export async function openSession(
   if (!fs.existsSync(statePath)) throw authExpired(site.id);
 
   const browser = await chromium.launch({ chromiumSandbox: true,
-    channel: launchChannel(opts.channel),
+    ...browserOpts(chooseLaunch(site, 'launch', opts.channel)),
     headless: !(opts.headed || site.headed),
     // suppress the loudest automation signal so bot-detection (e.g. Cloudflare) doesn't challenge/block
     // (patchright adds this flag itself, so automationArgs() is empty there)
@@ -184,11 +236,12 @@ export async function startPersistentSession(
   site: SiteConfig,
   opts: { channel: string },
 ): Promise<{ context: BrowserContext; port: number }> {
-  const dir = profileDir(site.id);
+  const choice = chooseLaunch(site, 'persistent', opts.channel);
+  const dir = choice.profileDir!;
   fs.mkdirSync(dir, { recursive: true });
   const port = await pickPort();
   const context = await chromium.launchPersistentContext(dir, { chromiumSandbox: true,
-    channel: launchChannel(opts.channel),
+    ...browserOpts(choice),
     headless: false,
     acceptDownloads: true,
     viewport: null,
@@ -198,6 +251,8 @@ export async function startPersistentSession(
       randomWindowSizeArg(),
     ],
   });
+  recordProfile(choice);
+  launchedBrowsers.set(site.id, describeChoice(choice));
   return { context, port };
 }
 
@@ -261,6 +316,7 @@ export async function runLiveSession(opts: RunLiveSessionOptions): Promise<void>
     ...(opts.host ? { host: opts.host } : {}),
     pid: opts.pid,
     startedAt: opts.startedAt,
+    ...(launchedBrowsers.has(opts.site.id) ? { browser: launchedBrowsers.get(opts.site.id) } : {}),
   });
   opts.emitLive();
 

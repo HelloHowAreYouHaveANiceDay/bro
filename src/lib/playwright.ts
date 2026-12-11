@@ -35,7 +35,12 @@ export function activeDriver(env: NodeJS.ProcessEnv = process.env): DriverName {
  * With BRO_DRIVER=patchright the `patchright` package is loaded instead (same API surface).
  */
 export function loadPlaywright(): typeof import('playwright') {
-  if (activeDriver() === 'patchright') return loadPatchright();
+  return loadDriverPackage(activeDriver());
+}
+
+/** Load a specific driver package (same resolution rules as loadPlaywright). */
+export function loadDriverPackage(driver: DriverName): typeof import('playwright') {
+  if (driver === 'patchright') return loadPatchright();
   const base = seaMode() ? process.execPath : fileURLToPath(import.meta.url);
   return createRequire(base)('playwright') as typeof import('playwright');
 }
@@ -100,43 +105,24 @@ export function wantsWebdriverOverride(driver: DriverName): boolean {
   return driver === 'playwright';
 }
 
-/** Well-known install paths of Google Chrome (stable) per platform. */
-export function chromeInstallPaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
-  if (platform === 'darwin') {
-    return [
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      path.join(env.HOME || '', 'Applications', 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'),
-    ];
-  }
-  if (platform === 'win32') {
-    const roots = [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter((r): r is string => !!r);
-    return roots.map((r) => path.win32.join(r, 'Google', 'Chrome', 'Application', 'chrome.exe'));
-  }
-  return ['/opt/google/chrome/chrome', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'];
-}
-
-export function chromeInstalled(
-  platform: NodeJS.Platform = process.platform,
-  env: NodeJS.ProcessEnv = process.env,
-  exists: (p: string) => boolean = fs.existsSync,
-): boolean {
-  return chromeInstallPaths(platform, env).some((p) => exists(p));
-}
+// Chrome detection + the #46 channel helper now live in browsers.ts (one resolver for every launch
+// path); re-exported here so existing callers/tests keep working.
+export { chromeInstallPaths, chromeInstalled, effectiveChannel } from './browsers.ts';
 
 /**
- * The browser channel to launch. Under patchright, the bundled `chromium` default is swapped for an
- * installed Google Chrome (patchright's recommended setup; avoids the "Chromium" identity) unless the
- * user pinned a channel with BRO_BROWSER_CHANNEL. Any other configured channel (e.g. msedge) is kept.
- * Under playwright the channel is returned unchanged.
+ * The chromium executable each installed driver package would launch for channel 'chromium'
+ * (for `bro browser list`: which ms-playwright build is in use, which are stale). Never launches.
  */
-export function effectiveChannel(
-  channel: string,
-  opts: { driver: DriverName; env: NodeJS.ProcessEnv; chromeInstalled: boolean },
-): string {
-  if (opts.driver !== 'patchright') return channel;
-  if (opts.env.BRO_BROWSER_CHANNEL) return channel;
-  if (channel === 'chromium' && opts.chromeInstalled) return 'chrome';
-  return channel;
+export function driverChromiumExecutables(): Array<{ driver: DriverName; executablePath: string }> {
+  const out: Array<{ driver: DriverName; executablePath: string }> = [];
+  for (const driver of ['playwright', 'patchright'] as const) {
+    try {
+      out.push({ driver, executablePath: loadDriverPackage(driver).chromium.executablePath() });
+    } catch {
+      /* package not installed */
+    }
+  }
+  return out;
 }
 
 function realpathOr(p: string): string {

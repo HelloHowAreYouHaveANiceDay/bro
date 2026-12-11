@@ -20,6 +20,14 @@ export interface LiveSession {
    * identify a browser. Absent on rows written before this field existed (resolved at attach).
    */
   host?: string;
+  /** browser the session host launched (channel policy, browsers.ts); absent on older rows */
+  browser?: {
+    channel: string;
+    version?: string | null;
+    executablePath?: string;
+    profileDir?: string;
+    reason?: string;
+  };
 }
 
 function sessionsFile(): string {

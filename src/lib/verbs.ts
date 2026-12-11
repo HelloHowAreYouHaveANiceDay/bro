@@ -68,6 +68,7 @@ export function parseCliVerb(positionals: string[]): { verb: string; rest: strin
   const twoWord: Record<string, string[]> = {
     site: ['list'], session: ['list', 'launch', 'quit', 'start', 'stop'],
     page: ['open', 'exec'], workflow: ['run', 'run-all'], auth: ['login'],
+    browser: ['list', 'install'],
   };
   if (first && twoWord[first]?.includes(second ?? '')) {
     const aliases: Record<string, string> = { start: 'launch', stop: 'quit' };
