@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Human Verification</title>
+  <script type="text/javascript" src="https://a1b2c3d4e5f6.edge.captcha-sdk.awswaf.com/a1b2c3d4e5f6/jsapi.js" defer></script>
+</head>
+<body>
+  <div id="captcha-container"></div>
+  <script>
+    window.addEventListener('load', function () {
+      AwsWafCaptcha.renderCaptcha(document.getElementById('captcha-container'), {
+        apiKey: 'REDACTED', onSuccess: function () { window.location.reload(); }, dynamicWidth: true,
+      });
+    });
+  </script>
+</body>
+</html>
