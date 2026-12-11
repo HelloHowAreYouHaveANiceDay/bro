@@ -243,7 +243,7 @@ describe('Chrome install decision + Mac flow (fake runner, no network)', () => {
         if (cmd === 'codesign' && args[0] === '--verify') return { status: over.verifyStatus ?? 0, output: '' };
         if (cmd === 'codesign') return { status: 0, output: over.codesign ?? CODESIGN_GOOGLE };
         if (cmd === 'ditto') {
-          installed.add(exe);
+          if (args[args.length - 1] === target) installed.add(exe);
           return { status: 0, output: '' };
         }
         if (cmd === exe) return { status: 0, output: over.versionOut ?? 'Google Chrome 150.0.7871.42 \n' };
@@ -274,12 +274,17 @@ describe('Chrome install decision + Mac flow (fake runner, no network)', () => {
     const { deps, calls, target, exe, tmpdir } = macInstall();
     const r = await installChrome({}, deps);
     expect(r).toMatchObject({ status: 'installed', browser: { channel: 'chrome', executablePath: exe, version: '150.0.7871.42', source: 'user' } });
-    expect(calls.map((c) => `${c[0]} ${c[1] ?? ''}`)).toEqual([
-      `download ${CHROME_MAC_DMG_URL}`, 'hdiutil attach', 'codesign --verify', 'codesign -dv', 'ditto ' + calls[4]![1],
-      'hdiutil detach', 'codesign --verify', 'codesign -dv', `${exe} --version`,
+    expect(calls.map((c) => c.slice(0, 2).join(' '))).toEqual([
+      `download ${CHROME_MAC_DMG_URL}`, 'hdiutil attach', 'codesign --verify', 'codesign -dv', 'ditto --norsrc',
+      'hdiutil detach', 'codesign --verify', 'codesign -dv', 'ditto --norsrc', 'codesign --verify', 'codesign -dv', `${exe} --version`,
     ]);
     expect(calls[1]).toEqual(expect.arrayContaining(['-nobrowse', '-readonly']));
-    expect(calls[4]![2]).toBe(target);
+    // the image is verified without --strict (FinderInfo xattrs), the staged + installed copies with it
+    expect(calls[2]).not.toContain('--strict');
+    expect(calls[6]).toContain('--strict');
+    expect(calls[9]).toContain('--strict');
+    expect(calls[4]).toEqual(expect.arrayContaining(['--noextattr', '--noqtn']));
+    expect(calls[8]![calls[8]!.length - 1]).toBe(target);
     expect(fs.readdirSync(tmpdir)).toEqual([]);
     expect(calls.flat().join(' ')).not.toMatch(/sudo/);
   });

@@ -579,11 +579,12 @@ export function planChromeInstall(deps: Pick<DetectDeps, 'platform' | 'home' | '
       steps: [
         `download ${CHROME_MAC_DMG_URL} to a temp dir`,
         'hdiutil attach -nobrowse -readonly -noautoopen -mountpoint <tmp>/mnt',
-        'codesign --verify --deep --strict "Google Chrome.app"',
+        'codesign --verify --deep "Google Chrome.app" on the image (its FinderInfo xattrs fail --strict)',
         `codesign -dv: TeamIdentifier must be ${GOOGLE_TEAM_ID} (Google LLC), Identifier com.google.Chrome`,
-        `ditto "Google Chrome.app" "${target}"`,
-        'hdiutil detach; remove the temp dir',
-        `verify the installed copy (codesign + "${target}/Contents/MacOS/Google Chrome" --version)`,
+        'ditto --norsrc --noextattr --noqtn to <tmp>/stage; hdiutil detach',
+        'codesign --verify --deep --strict + Team ID on the staged copy',
+        `ditto --norsrc --noextattr --noqtn <stage> "${target}"`,
+        `verify the installed copy (codesign --strict + Team ID, "${target}/Contents/MacOS/Google Chrome" --version); remove the temp dir`,
       ],
     };
   }
@@ -657,15 +658,23 @@ export function parseCodesign(output: string): { teamId?: string; identifier?: s
   };
 }
 
-function verifyGoogleSignature(app: string, deps: InstallDeps): string | null {
-  const v = deps.run('codesign', ['--verify', '--deep', '--strict', app]);
-  if (v.status !== 0) return `codesign --verify failed for ${app}: ${v.output.trim().slice(0, 200)}`;
+/**
+ * Google's DMG is an HFS image whose bundle files carry (empty) com.apple.FinderInfo xattrs, which
+ * `codesign --strict` rejects as "detritus" while the signature itself is fine. So the mounted copy
+ * gets a full deep verify without --strict, and the xattr-free staged copy gets the strict one.
+ */
+function verifyGoogleSignature(app: string, deps: InstallDeps, strict: boolean): string | null {
+  const v = deps.run('codesign', ['--verify', '--deep', ...(strict ? ['--strict'] : []), app]);
+  if (v.status !== 0) return `codesign --verify${strict ? ' --strict' : ''} failed for ${app}: ${v.output.trim().slice(0, 200)}`;
   const d = deps.run('codesign', ['-dv', '--verbose=2', app]);
   const sig = parseCodesign(d.output);
   if (sig.teamId !== GOOGLE_TEAM_ID) return `unexpected signing team ${sig.teamId ?? '(none)'} (want ${GOOGLE_TEAM_ID})`;
   if (sig.identifier !== 'com.google.Chrome') return `unexpected bundle identifier ${sig.identifier ?? '(none)'}`;
   return null;
 }
+
+/** ditto without resource forks, xattrs or quarantine (bundle signatures live in the files themselves). */
+const DITTO_FLAGS = ['--norsrc', '--noextattr', '--noqtn'];
 
 /**
  * `bro browser install chrome [--check]`. --check returns the plan only. Otherwise: already
@@ -682,10 +691,16 @@ export async function installChrome(opts: { check?: boolean } = {}, deps: Instal
   const tmp = fs.mkdtempSync(path.join(deps.tmpdir, 'bro-chrome-'));
   const dmg = path.join(tmp, 'googlechrome.dmg');
   const mnt = path.join(tmp, 'mnt');
+  const staged = path.join(tmp, 'stage', 'Google Chrome.app');
   let attached = false;
   let copied = false;
   const fail = (why: string): never => {
     throw needsHumanInstall(plan, why);
+  };
+  const detach = () => {
+    const det = deps.run('hdiutil', ['detach', mnt]);
+    if (det.status !== 0) deps.run('hdiutil', ['detach', mnt, '-force']);
+    attached = false;
   };
   try {
     try {
@@ -698,16 +713,19 @@ export async function installChrome(opts: { check?: boolean } = {}, deps: Instal
     attached = true;
     const app = path.join(mnt, 'Google Chrome.app');
     if (!deps.exists(app)) fail('the disk image has no Google Chrome.app');
-    const bad = verifyGoogleSignature(app, deps);
+    const bad = verifyGoogleSignature(app, deps, false);
     if (bad) fail(bad);
+    fs.mkdirSync(path.dirname(staged), { recursive: true });
+    const st = deps.run('ditto', [...DITTO_FLAGS, app, staged]);
+    if (st.status !== 0) fail(`ditto (stage) failed: ${st.output.trim().slice(0, 200)}`);
+    detach();
+    const badStaged = verifyGoogleSignature(staged, deps, true);
+    if (badStaged) fail(`staged copy failed verification: ${badStaged}`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    const c = deps.run('ditto', [app, target]);
     copied = true;
+    const c = deps.run('ditto', [...DITTO_FLAGS, staged, target]);
     if (c.status !== 0) fail(`ditto failed: ${c.output.trim().slice(0, 200)}`);
-    const det = deps.run('hdiutil', ['detach', mnt]);
-    if (det.status !== 0) deps.run('hdiutil', ['detach', mnt, '-force']);
-    attached = false;
-    const bad2 = verifyGoogleSignature(target, deps);
+    const bad2 = verifyGoogleSignature(target, deps, true);
     if (bad2) fail(`installed copy failed verification: ${bad2}`);
     const exe = path.join(target, 'Contents', 'MacOS', 'Google Chrome');
     const ver = deps.run(exe, ['--version']);
@@ -717,10 +735,7 @@ export async function installChrome(opts: { check?: boolean } = {}, deps: Instal
     if (!browser) fail('installed, but detection does not see it');
     return { status: 'installed', plan, browser };
   } finally {
-    if (attached) {
-      const det = deps.run('hdiutil', ['detach', mnt]);
-      if (det.status !== 0) deps.run('hdiutil', ['detach', mnt, '-force']);
-    }
+    if (attached) detach();
     // a copy bro made that failed verification is removed (the target did not exist before: see plan)
     if (copied) fs.rmSync(target, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
