@@ -20,7 +20,7 @@ import { LEGACY_VERBS, canonicalMethod, pageOptsFromParams, resolveDateStamp } f
 import { authMetaPath, authPath, playwrightBrowsersDir, profileDir, runtimeDir, sitesDir } from './lib/paths.ts';
 import { listSites, listWorkflows, loadSite, loadWorkflow } from './lib/registry.ts';
 
-const VERSION = '0.4.5';
+const VERSION = '0.5.0';
 
 // bro/bim error kind -> JSON-RPC numeric code (pkg/rpc/errors.go table).
 const KIND_CODE: Record<string, number> = {
