@@ -74,6 +74,7 @@ describe('selftest-detection', () => {
     expect(parseArgs(['--site', 'scratch', '--wait', '500'])).toEqual({ site: 'scratch', wait: 500 });
     expect(() => parseArgs(['--bogus'])).toThrow(/unknown argument/);
     expect(dataRoot({ HOME: '/Users/x' }, 'darwin')).toBe('/Users/x/.local/share/bro');
+    expect(dataRoot({ LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' }, 'win32')).toBe('C:\\Users\\x\\AppData\\Local\\bro');
   });
 
   it('opens a new tab, reads results from an isolated world, and always closes the tab', async () => {
