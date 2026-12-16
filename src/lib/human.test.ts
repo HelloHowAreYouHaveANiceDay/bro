@@ -142,6 +142,30 @@ describe('Human against a fake page', () => {
     expect(slept.some((s) => s >= 50 && s <= 120)).toBe(true);
   });
 
+  it.each([9, 650])('click: fully visible viewport-edge target at y=%s needs no wheel', async (y) => {
+    const { page, calls } = fakePage();
+    const send = page.send;
+    page.send = async (method, params = {}) => {
+      if (params['type'] === 'mouseWheel') throw new Error('unexpected wheel: visible edge target');
+      return send(method, params);
+    };
+    const h = new Human(page, { rng: seededRng(5), sleep: async () => {} });
+    await h.click({ box: async () => ({ x: 434, y, width: 477, height: 46 }) });
+    expect(calls.some(c => c.params['type'] === 'mouseReleased')).toBe(true);
+  });
+
+  it('click: a stalled wheel cannot proceed to mouse press when the transport rejects', async () => {
+    const { page, calls } = fakePage();
+    page.send = async (method, params = {}) => {
+      calls.push({method, params});
+      if (params['type'] === 'mouseWheel') throw new Error('CDP deadline');
+      return {};
+    };
+    const h = new Human(page, {rng: seededRng(5), sleep: async () => {}});
+    await expect(h.click({box: async () => ({x: 10, y: 900, width: 100, height: 40})})).rejects.toThrow('CDP deadline');
+    expect(calls.some(c => c.params['type'] === 'mousePressed')).toBe(false);
+  });
+
   it('remembers the cursor: second move starts where the first ended', async () => {
     const { page, calls } = fakePage();
     const h = new Human(page, { rng: seededRng(9), sleep: async () => {} });

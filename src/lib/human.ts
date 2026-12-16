@@ -281,6 +281,9 @@ export class Human {
     const margin = Math.min(60, vp.h * 0.1);
     const inView = (b: Box) => b.y >= margin && b.y + b.height <= vp.h - margin;
     let box = await target.box();
+    // Fixed headers/footers cannot be scrolled into the comfort margin. If already fully
+    // visible, move and click normally; an unnecessary wheel can wait forever for a CDP ack.
+    if (box && box.y >= 0 && box.y + box.height <= vp.h) return box;
     let stalls = 0;
     for (let i = 0; box && !inView(box) && i < 80; i++) {
       const center = box.y + box.height / 2;
