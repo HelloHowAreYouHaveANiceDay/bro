@@ -56,12 +56,13 @@ export function summarize(detections) {
 
 /** bro's per-user data root (mirrors src/lib/paths.ts dataRoot). */
 export function dataRoot(env = process.env, platform = process.platform) {
-  if (env.BRO_HOME) return path.resolve(env.BRO_HOME);
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  if (env.BRO_HOME) return paths.resolve(env.BRO_HOME);
   const base =
     platform === 'win32'
-      ? env.LOCALAPPDATA || path.join(env.USERPROFILE || '.', 'AppData', 'Local')
-      : path.join(env.HOME || '.', '.local', 'share');
-  return path.join(base, 'bro');
+      ? env.LOCALAPPDATA || paths.join(env.USERPROFILE || '.', 'AppData', 'Local')
+      : paths.join(env.HOME || '.', '.local', 'share');
+  return paths.join(base, 'bro');
 }
 
 /** http base of the CDP endpoint, from --port/--host or the bro sessions registry (--site). */
