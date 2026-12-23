@@ -176,6 +176,13 @@ function describeDocBase(): Record<string, unknown> {
         supports_dry_run: true,
       },
       {
+        name: 'read',
+        description: 'Read visible text of a public HTTPS page in a fresh browser. Use on source links after search to verify details. No login, clicks or form submission.',
+        args: [{ name: 'url', type: 'string', required: true, positional: true }],
+        output: 'json',
+        effect: 'read',
+      },
+      {
         name: 'search',
         description: 'web search through real engines in its own scratch-browser tab: ddg -> bing -> google -> brave fallback, host-wide pacing, a bot check stops that engine (never solved). Returns {engine, query, results:[{rank,title,url,snippet}], skipped:[{engine,reason}], timing}',
         args: [
@@ -468,6 +475,10 @@ export async function dispatch(method: string, params: Record<string, unknown>):
       loadSite(site);
       const { startDetachedLogin } = await import('./lib/detach.ts');
       return startDetachedLogin(site);
+    }
+    case 'read': {
+      const { readPage } = await import('./lib/read.ts');
+      return readPage(String(params.url ?? ''));
     }
     case 'search': {
       const { search, parseEngines } = await import('./lib/search/search.ts');

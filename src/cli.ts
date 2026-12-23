@@ -341,6 +341,13 @@ async function main(): Promise<number> {
       return 0;
     }
 
+    case 'read': {
+      const { readPage } = await import('./lib/read.ts');
+      const out = await readPage(parsed.rest[0] ?? '');
+      emit(args, true, out);
+      if (!args.json) process.stdout.write(out.text + '\n');
+      return 0;
+    }
     case 'search': {
       // `bro search <query...> [--engine ddg|bing|google|brave[,..]] [-n N] [--max-wait ms] [--resolve] [--json]`
       const { search, parseEngines } = await import('./lib/search/search.ts');
@@ -436,7 +443,7 @@ async function main(): Promise<number> {
 
     default:
       throw new BroError('bad-args', `unknown verb "${verb ?? ''}"`, {
-        hint: 'verbs: auth login, session list|launch|quit, page open|exec, workflow run|run-all, search, ask, browser list|install, site list, record, new, describe',
+        hint: 'verbs: auth login, session list|launch|quit, page open|exec, workflow run|run-all, search, read, ask, browser list|install, site list, record, new, describe',
       });
   }
 }
@@ -460,6 +467,7 @@ function capabilityDoc(): Record<string, unknown> {
       { name: 'new', args: '<site> <workflow> --kind <kind>', interactive: false },
       { name: 'workflow run', args: '<site> <workflow> [--dry-run] [--month] [--date-stamp[=YYYY-MM-DD]] [--headed]', interactive: false },
       { name: 'workflow run-all', args: '--kind <kind> [--month] [--dry-run]', interactive: false },
+      { name: 'read', args: '<https-url>  (public page text, fresh browser)', interactive: false },
       { name: 'search', args: '<query> [--engine ddg|bing|google|brave[,..]] [-n N] [--max-wait ms] [--resolve]  (own tab in the scratch browser; host-wide pacing; a bot check stops that engine)', interactive: false },
       { name: 'ask', args: '<prompt> [--engine perplexity|brave-ask|bing-copilot|google-ai-mode[,..]] [--max-wait ms]  (logged-out AI answer + citations; own scratch tab; AI pacing; a bot check or wall stops that engine)', interactive: false },
       { name: 'browser list', args: '  (installed Chrome/Edge + Playwright Chromium builds; what public launches use)', interactive: false },
