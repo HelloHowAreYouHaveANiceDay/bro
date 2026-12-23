@@ -727,7 +727,7 @@ export async function installChrome(opts: { check?: boolean } = {}, deps: Instal
     if (c.status !== 0) fail(`ditto failed: ${c.output.trim().slice(0, 200)}`);
     const bad2 = verifyGoogleSignature(target, deps, true);
     if (bad2) fail(`installed copy failed verification: ${bad2}`);
-    const exe = path.join(target, 'Contents', 'MacOS', 'Google Chrome');
+    const exe = path.posix.join(target, 'Contents', 'MacOS', 'Google Chrome');
     const ver = deps.run(exe, ['--version']);
     if (ver.status !== 0 || !/Google Chrome \d+\./.test(ver.output)) fail(`"${exe} --version" did not report Google Chrome: ${ver.output.trim().slice(0, 200)}`);
     copied = false; // keep it
